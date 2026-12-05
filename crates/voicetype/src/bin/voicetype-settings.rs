@@ -30,6 +30,14 @@ fn main() -> eframe::Result {
             .with_title(tr().settings_title)
             .with_app_id("voicetype-settings")
             .with_inner_size([620.0, 760.0]),
+        // The bundle's Info.plist sets LSUIElement (the daemon is a menu-bar
+        // app), and winit keeps that for bundled apps unless a policy is set.
+        // Without this the settings window has no Dock icon and no Cmd-Tab entry.
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            builder.with_activation_policy(ActivationPolicy::Regular);
+        })),
         ..Default::default()
     };
     eframe::run_native(

@@ -87,3 +87,4 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
     "std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound",
     "UNNotificationTrigger", "UNUserNotificationCenter",
 ] }
+winit = { version = "0.30.13", default-features = false }
