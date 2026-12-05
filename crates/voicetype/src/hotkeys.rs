@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use tokio::sync::{mpsc, watch};
 
 use crate::config::Hotkeys;
+use crate::i18n::{fill, tr};
 
 const CTRL: u8 = 1;
 const ALT: u8 = 2;
@@ -166,12 +167,15 @@ impl Combo {
                 continue;
             }
             if key.is_some() {
-                bail!("{s:?}: only one non-modifier key is allowed");
+                bail!(fill(tr().hk_one_key, &[&format!("{s:?}")]));
             }
-            key = Some(Key::parse(part).ok_or_else(|| anyhow!("unknown key {part:?}"))?);
+            key = Some(
+                Key::parse(part)
+                    .ok_or_else(|| anyhow!(fill(tr().hk_unknown_key, &[&format!("{part:?}")])))?,
+            );
         }
         if mods == 0 && key.is_none() {
-            bail!("empty shortcut");
+            bail!(tr().hk_empty);
         }
         Ok(Combo { mods, key })
     }

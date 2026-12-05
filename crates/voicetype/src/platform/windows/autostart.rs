@@ -1,9 +1,6 @@
 //! Start VoiceType at logon, via the per-user `Run` registry key (no admin
 //! rights needed; it shows up in Task Manager's "Startup apps").
-//!
-//! The config has no autostart option yet, so nothing calls this module;
-//! it's here for the settings window / installer to use.
-#![allow(dead_code)]
+//! The settings window toggles it; the state lives only in the registry.
 
 use anyhow::{Context, Result};
 

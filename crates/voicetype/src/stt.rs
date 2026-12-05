@@ -11,11 +11,12 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::H
 
 use crate::audio::SAMPLE_RATE;
 use crate::config::{CommitStrategy, ElevenLabs, Language, is_scribe_v3};
+use crate::i18n::{fill, tr};
 
 fn require_key(cfg: &ElevenLabs) -> Result<&str> {
     let key = cfg.api_key.trim();
     if key.is_empty() {
-        bail!("Chưa nhập ElevenLabs API key (mở Settings).");
+        bail!(tr().el_no_key);
     }
     Ok(key)
 }
@@ -65,13 +66,13 @@ pub async fn transcribe(
         .timeout(Duration::from_secs(60))
         .send()
         .await
-        .context("gửi audio tới ElevenLabs")?;
+        .context(tr().el_sending)?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         bail!("ElevenLabs {status}: {}", truncate(&body, 300));
     }
-    let parsed: BatchResponse = resp.json().await.context("đọc kết quả ElevenLabs")?;
+    let parsed: BatchResponse = resp.json().await.context(tr().el_reading)?;
     Ok(parsed.text.trim().to_string())
 }
 
@@ -234,8 +235,8 @@ pub async fn realtime(
         tokio_tungstenite::connect_async(request),
     )
     .await
-    .map_err(|_| anyhow!("kết nối ElevenLabs realtime quá thời gian"))?
-    .context("kết nối ElevenLabs realtime")?;
+    .map_err(|_| anyhow!(tr().el_rt_timeout))?
+    .context(tr().el_rt_connecting)?;
     let (mut sink, mut stream) = ws.split();
 
     // ~100 ms per message.
@@ -314,10 +315,7 @@ fn handle(
                 && f.code
                     != tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal
             {
-                let _ = events.send(RtEvent::Error(format!(
-                    "ElevenLabs đóng kết nối: {} {}",
-                    f.code, f.reason
-                )));
+                let _ = events.send(RtEvent::Error(fill(tr().el_closed, &[&f.code, &f.reason])));
             }
             return Ok(Flow::Closed);
         }

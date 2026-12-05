@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use zbus::Connection;
 
 use crate::config::{Config, OutputBackend};
+use crate::i18n::{fill, tr};
 use crate::platform::TextSink;
 
 pub const PATH: &str = "/org/voicetype/Output";
@@ -77,7 +78,7 @@ impl Output {
                         return Ok(true);
                     }
                     // Reachable but no focused field there: try the other one.
-                    errors.push(format!("{target:?}: không có ô nhập đang focus"));
+                    errors.push(format!("{target:?}: {}", tr().linux_no_focused_field));
                 }
                 Err(e) => errors.push(format!("{target:?}: {e}")),
             }
@@ -109,7 +110,7 @@ impl TextSink for Output {
         }
         match self.call("Commit", &(text,)).await {
             Ok(_) => Ok(()),
-            Err(e) => bail!("Không gửi được chữ vào ô nhập ({e})"),
+            Err(e) => bail!(fill(tr().linux_send_failed, &[&e])),
         }
     }
 
@@ -128,7 +129,7 @@ impl TextSink for Output {
                     Target::Fcitx => "fcitx5 addon",
                     Target::Im => "VoiceType IM",
                 },
-                if ok { "OK" } else { "không có" }
+                if ok { "OK" } else { tr().linux_unavailable }
             ));
         }
         parts.join(", ")

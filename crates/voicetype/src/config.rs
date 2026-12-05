@@ -4,6 +4,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::i18n::{Lang, UiLanguage, current, tr};
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -27,9 +29,16 @@ impl Language {
         }
     }
 
+    /// Name shown to the user, in the current UI language.
     pub fn label(self) -> &'static str {
+        self.label_in(current())
+    }
+
+    /// Name shown to the user, in UI language `ui` (only "Auto" is translated;
+    /// the others are written in their own language).
+    pub fn label_in(self, ui: Lang) -> &'static str {
         match self {
-            Language::Auto => "Auto",
+            Language::Auto => ui.strings().speech_auto,
             Language::Vi => "Tiếng Việt",
             Language::En => "English",
             Language::Ja => "日本語",
@@ -72,7 +81,10 @@ pub struct Config {
     /// written before versioning, which therefore read as 0.
     #[serde(default)]
     pub version: u32,
+    /// Language the user speaks (sent to ElevenLabs).
     pub language: Language,
+    /// Language of the user interface; independent of `language`.
+    pub ui_language: UiLanguage,
     pub elevenlabs: ElevenLabs,
     pub llm: Llm,
     pub hotkeys: Hotkeys,
@@ -86,6 +98,7 @@ impl Default for Config {
         Self {
             version: CONFIG_VERSION,
             language: Language::Auto,
+            ui_language: UiLanguage::Auto,
             elevenlabs: ElevenLabs::default(),
             llm: Llm::default(),
             hotkeys: Hotkeys::default(),
@@ -161,8 +174,8 @@ pub enum CommitStrategy {
 impl CommitStrategy {
     pub fn label(self) -> &'static str {
         match self {
-            CommitStrategy::TurnPrediction => "Dự đoán hết câu (turn prediction, chỉ v3 Live)",
-            CommitStrategy::Vad => "Theo khoảng im lặng (VAD)",
+            CommitStrategy::TurnPrediction => tr().commit_turn_prediction,
+            CommitStrategy::Vad => tr().commit_vad,
         }
     }
 }
@@ -293,11 +306,11 @@ impl OutputBackend {
     pub const ALL: [OutputBackend; 3] =
         [OutputBackend::Auto, OutputBackend::Fcitx, OutputBackend::Im];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            OutputBackend::Auto => "Auto (fcitx5 → VoiceType IM)",
-            OutputBackend::Fcitx => "fcitx5 addon",
-            OutputBackend::Im => "VoiceType input method",
+            OutputBackend::Auto => format!("{} (fcitx5 → VoiceType IM)", tr().speech_auto),
+            OutputBackend::Fcitx => "fcitx5 addon".into(),
+            OutputBackend::Im => tr().output_im.into(),
         }
     }
 }
@@ -419,5 +432,19 @@ mod tests {
             toml::from_str("version = 1\n[elevenlabs]\nbatch_model = \"scribe_v2\"\n").unwrap();
         cfg.migrate();
         assert_eq!(cfg.elevenlabs.batch_model, "scribe_v2");
+    }
+
+    #[test]
+    fn ui_language_defaults_to_auto_and_round_trips() {
+        // Files written before the setting existed.
+        let cfg: Config = toml::from_str("language = \"vi\"\n").unwrap();
+        assert_eq!(cfg.ui_language, UiLanguage::Auto);
+        assert_eq!(cfg.language, Language::Vi);
+        let cfg = Config {
+            ui_language: UiLanguage::Ja,
+            ..Config::default()
+        };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back.ui_language, UiLanguage::Ja);
     }
 }

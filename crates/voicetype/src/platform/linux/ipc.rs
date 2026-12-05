@@ -61,6 +61,6 @@ pub async fn send_command(cmd: Command) -> Result<()> {
         &(),
     )
     .await
-    .context("VoiceType daemon is not running")?;
+    .context(crate::i18n::tr().cli_not_running)?;
     Ok(())
 }

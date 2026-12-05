@@ -10,8 +10,8 @@
 //! - Menu bar item: `NSStatusItem` ([`tray`]).
 //! - Pill: borderless non-activating `NSPanel` ([`overlay`]).
 //! - Notifications: `UNUserNotificationCenter` ([`notify`]).
-//! - Microphone permission and login item (`SMAppService`, not wired to the
-//!   settings UI yet): [`permissions`].
+//! - Microphone permission and login item (`SMAppService`, toggled from the
+//!   settings window): [`permissions`].
 
 mod hotkeys;
 mod notify;
@@ -41,6 +41,7 @@ use crate::tray::{StatusUi, TrayModel};
 
 pub use notify::Notifier;
 pub use output::Output;
+pub use permissions::{autostart_enabled, set_autostart};
 
 /// The fcitx5 / input-method choice is Linux-only.
 pub const HAS_OUTPUT_BACKENDS: bool = false;

@@ -221,7 +221,7 @@ pub mod local_socket {
         let exchange = async {
             let stream = Stream::connect(name)
                 .await
-                .context("VoiceType daemon is not running")?;
+                .context(crate::i18n::tr().cli_not_running)?;
             (&stream)
                 .write_all(format!("{}\n", cmd.cli_name()).as_bytes())
                 .await?;

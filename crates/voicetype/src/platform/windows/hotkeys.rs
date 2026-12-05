@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::hotkeys::{Key, KeyAction, KeyInput};
+use crate::i18n::{fill, tr};
 
 /// `dwExtraInfo` of the input we inject ourselves (typed text, the Start
 /// menu mask key), so the hook can ignore it: "VTIP".
@@ -66,12 +67,12 @@ pub fn spawn_key_source(keys: mpsc::UnboundedSender<KeyInput>) -> Option<String>
         .name("keyboard-hook".into())
         .spawn(move || run(keys, ready_tx));
     if let Err(e) = spawned {
-        return Some(format!("Không khởi động được phím tắt: {e}"));
+        return Some(fill(tr().hotkeys_start_failed_with, &[&e]));
     }
     match ready_rx.recv() {
         Ok(Ok(())) => None,
         Ok(Err(e)) => Some(e),
-        Err(_) => Some("Không khởi động được phím tắt.".into()),
+        Err(_) => Some(tr().hotkeys_start_failed.into()),
     }
 }
 
@@ -102,7 +103,7 @@ fn run(keys: mpsc::UnboundedSender<KeyInput>, ready: std::sync::mpsc::Sender<Res
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("SetWindowsHookExW(WH_KEYBOARD_LL): {e}");
-            let _ = ready.send(Err(format!("Không cài được hook bàn phím: {e}")));
+            let _ = ready.send(Err(fill(tr().windows_hook_failed, &[&e])));
             return;
         }
     };

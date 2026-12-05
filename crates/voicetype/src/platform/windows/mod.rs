@@ -6,7 +6,7 @@
 //! - tray: `tray-icon` + `muda` menu ([`tray`]);
 //! - pill window: layered topmost click-through window ([`overlay`]);
 //! - notifications: WinRT toasts ([`notify`]);
-//! - start at logon: `HKCU\...\Run` ([`autostart`], not wired to the config yet).
+//! - start at logon: `HKCU\...\Run` ([`autostart`]), toggled from the settings window.
 //!
 //! Microphone access needs nothing special here: cpal (WASAPI) errors, e.g.
 //! when the privacy setting blocks desktop apps, surface as recording errors
@@ -40,6 +40,16 @@ pub use ui::run_main_loop;
 
 /// The fcitx5 / input-method choice is Linux-only.
 pub const HAS_OUTPUT_BACKENDS: bool = false;
+
+/// Is VoiceType registered to start at logon?
+pub fn autostart_enabled() -> bool {
+    autostart::is_enabled()
+}
+
+/// Registers (or unregisters) VoiceType to start at logon.
+pub fn set_autostart(enabled: bool) -> Result<()> {
+    autostart::set_enabled(enabled)
+}
 
 /// Client side of the control channel (CLI subcommands, settings window).
 pub async fn send_command(cmd: Command) -> Result<()> {

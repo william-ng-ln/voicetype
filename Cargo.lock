@@ -4641,6 +4641,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
+ "sys-locale",
  "tiny-skia",
  "tokio",
  "tokio-tungstenite",

@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 
 use crate::audio::{Level, Recorder, SAMPLE_RATE};
 use crate::config::{Config, Hotkeys, Language};
+use crate::i18n::{self, fill, tr};
 use crate::llm;
 use crate::overlay::{Overlay, PillMode};
 use crate::platform::{Notifier, Notify, Sink, TextSink};
@@ -206,6 +207,7 @@ impl App {
             llm_enabled: self.cfg.llm.enabled,
             output_status: self.output_status.clone(),
             warning: self.warning.clone(),
+            ui_language: i18n::current(),
         }
     }
 
@@ -230,18 +232,13 @@ impl App {
         }
         if self.missing_key() {
             self.ctx
-                .error(
-                    "Thiếu API key",
-                    "Chưa nhập ElevenLabs API key. Mở Cài đặt từ khay hệ thống.",
-                )
+                .error(tr().missing_key_title, tr().missing_key_body)
                 .await;
             return;
         }
         let (sink, mut chunks) = mpsc::unbounded_channel::<Vec<i16>>();
         if let Err(e) = self.recorder.start(&self.cfg.audio.device, sink).await {
-            self.ctx
-                .error("Không mở được micro", &format!("{e:#}"))
-                .await;
+            self.ctx.error(tr().mic_error, &format!("{e:#}")).await;
             return;
         }
         let collector = tokio::spawn(async move {
@@ -282,8 +279,7 @@ impl App {
             ctx.set_preedit("⏳").await;
             if let Err(e) = transcribe_and_commit(&ctx, &cfg, &pcm).await {
                 ctx.clear_preedit().await;
-                ctx.error("Lỗi nhận dạng giọng nói", &format!("{e:#}"))
-                    .await;
+                ctx.error(tr().stt_error, &format!("{e:#}")).await;
             }
             let _ = ctx.tx.send(AppEvent::JobDone);
         });
@@ -307,18 +303,13 @@ impl App {
     async fn start_dictation(&mut self) {
         if self.missing_key() {
             self.ctx
-                .error(
-                    "Thiếu API key",
-                    "Chưa nhập ElevenLabs API key. Mở Cài đặt từ khay hệ thống.",
-                )
+                .error(tr().missing_key_title, tr().missing_key_body)
                 .await;
             return;
         }
         let (audio_tx, audio_rx) = mpsc::unbounded_channel();
         if let Err(e) = self.recorder.start(&self.cfg.audio.device, audio_tx).await {
-            self.ctx
-                .error("Không mở được micro", &format!("{e:#}"))
-                .await;
+            self.ctx.error(tr().mic_error, &format!("{e:#}")).await;
             return;
         }
         self.mode = Mode::Dictating {
@@ -351,7 +342,7 @@ impl App {
             return;
         }
         let body = if matches!(self.mode, Mode::Dictating { .. }) {
-            "Áp dụng từ lần đọc chính tả tiếp theo"
+            tr().applies_next_dictation
         } else {
             ""
         };
@@ -359,7 +350,7 @@ impl App {
             .ctx
             .notifier
             .notify(
-                &format!("Ngôn ngữ: {}", lang.label()),
+                &fill(tr().speech_language_is, &[&lang.label()]),
                 body,
                 self.lang_notification,
                 1500,
@@ -392,11 +383,12 @@ impl App {
                     *h = cfg.hotkeys.clone();
                     changed
                 });
+                i18n::set(cfg.ui_language);
                 self.cfg = cfg;
                 tracing::info!("config reloaded");
                 self.refresh_output_status();
             }
-            Err(e) => self.ctx.error("Lỗi đọc cấu hình", &format!("{e:#}")).await,
+            Err(e) => self.ctx.error(tr().config_error, &format!("{e:#}")).await,
         }
     }
 
@@ -415,7 +407,7 @@ impl App {
             Ok(child) => self.settings_child = Some(child),
             Err(e) => {
                 self.ctx
-                    .error("Không mở được Cài đặt", &format!("{}: {e}", exe.display()))
+                    .error(tr().settings_open_error, &format!("{}: {e}", exe.display()))
                     .await
             }
         }
@@ -450,7 +442,7 @@ async fn maybe_refine(ctx: &Ctx, cfg: &Config, raw: &str) -> String {
             fixed
         }
         Err(e) => {
-            ctx.error("LLM lỗi, dùng bản gốc", &format!("{e:#}")).await;
+            ctx.error(tr().llm_failed_fallback, &format!("{e:#}")).await;
             raw.to_string()
         }
     }
@@ -484,12 +476,12 @@ async fn consume_realtime(ctx: &Ctx, cfg: &Config, mut events: mpsc::UnboundedRe
                 match ctx.output.commit(&text).await {
                     Ok(()) => last_char = text.chars().last(),
                     Err(e) => {
-                        ctx.error("Không chèn được chữ", &format!("{e:#}\n\n{text}"))
+                        ctx.error(tr().insert_error, &format!("{e:#}\n\n{text}"))
                             .await
                     }
                 }
             }
-            RtEvent::Error(e) => ctx.error("Lỗi đọc chính tả", &e).await,
+            RtEvent::Error(e) => ctx.error(tr().dictation_error, &e).await,
         }
     }
     ctx.clear_preedit().await;

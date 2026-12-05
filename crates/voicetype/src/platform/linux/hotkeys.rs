@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use crate::hotkeys::{Key, KeyAction, KeyInput};
+use crate::i18n::tr;
 
 /// evdev code → [`Key`], built from the shared key names (which use evdev spelling).
 static KEYMAP: LazyLock<HashMap<u16, Key>> = LazyLock::new(|| {
@@ -68,7 +69,7 @@ fn scan(
     // evdev::enumerate() silently skips devices it can't open, so walk the
     // directory ourselves to tell "no permission" apart from "no keyboard".
     let Ok(dir) = std::fs::read_dir("/dev/input") else {
-        return Some("Không đọc được /dev/input".into());
+        return Some(tr().linux_no_dev_input.into());
     };
     for entry in dir.flatten() {
         let path = entry.path();
@@ -137,11 +138,11 @@ fn scan(
     if opened > 0 {
         None
     } else if denied {
-        Some("Không có quyền đọc bàn phím. Chạy: sudo usermod -aG input $USER rồi đăng xuất/đăng nhập lại.".into())
+        Some(tr().linux_no_permission.into())
     } else if seen_any {
-        Some("Không tìm thấy bàn phím nào trong /dev/input.".into())
+        Some(tr().linux_no_keyboard.into())
     } else {
-        Some("/dev/input trống.".into())
+        Some(tr().linux_dev_input_empty.into())
     }
 }
 

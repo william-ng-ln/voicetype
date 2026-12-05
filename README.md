@@ -23,10 +23,11 @@ The speech, LLM, audio, configuration and settings code is platform-independent.
 - **Hold to speak**: hold a shortcut, speak, release. The recording is transcribed with Scribe v3 and typed into the focused field.
 - **Realtime dictation**: toggle it on and speak freely. The sentence being recognised appears live (underlined in the text field, and in the status pill), and each sentence is committed when you finish it. Uses Scribe v3 Live.
 - **Languages**: Vietnamese, English, Japanese, or Auto (detected by ElevenLabs). Switch with a shortcut.
+- **Localized interface**: settings, tray menu, notifications and the pill are available in English, Japanese and Vietnamese. By default the interface follows the system language (English if it is none of these); change it under *Settings → General → Interface language*. This is separate from the speech language above.
 - **Optional LLM correction** (OpenAI-compatible or Anthropic API): fixes spelling, tone marks and punctuation without rewording. If the LLM fails or returns something odd, the raw transcript is used.
 - **Status pill**: a small overlay above the panel, centred on screen. It shows the state, the microphone level, the live transcript and the current language. It never takes focus and clicks pass through it.
 - **Tray icon** with language, LLM toggle and settings.
-- **Settings window** for API keys, models, shortcuts, microphone and more.
+- **Settings window** for API keys, models, shortcuts, microphone, interface language, start at login and more.
 
 <p align="center">
   <img src="docs/images/pill_listening.png" alt="Listening" width="420">
@@ -86,11 +87,9 @@ cd voicetype
 ~/.local/bin/voicetype &
 ```
 
-`install.sh` builds a release, installs the binaries to `~/.local/bin`, adds desktop entries, and enables autostart at login. With `--fcitx`, it also builds the addon, installs it to `/usr` with `sudo`, and restarts fcitx5.
+`install.sh` builds a release, installs the binaries to `~/.local/bin`, adds desktop entries, and enables autostart at login (turn it off with *Settings → General → Start at login*). With `--fcitx`, it also builds the addon, installs it to `/usr` with `sudo`, and restarts fcitx5.
 
-Then open **VoiceType Settings** (or click the tray icon), enter your ElevenLabs API key and press **Kiểm tra ElevenLabs** (*Test ElevenLabs*).
-
-> The user interface (settings, tray menu, notifications) is currently in Vietnamese only.
+Then open **VoiceType Settings** (or click the tray icon), enter your ElevenLabs API key and press **Test ElevenLabs**.
 
 **Without fcitx5:** select **VoiceType** under *System Settings → Keyboard → Virtual Keyboard*. KWin runs only one input method at a time, so this replaces fcitx5.
 
@@ -108,7 +107,8 @@ Settings are stored in `~/.config/voicetype/config.toml` (mode `600`, since it h
 
 | Section | Key | Default | Notes |
 |---|---|---|---|
-| | `language` | `auto` | `auto`, `vi`, `en`, `ja` |
+| | `language` | `auto` | Speech language: `auto`, `vi`, `en`, `ja` |
+| | `ui_language` | `auto` | Interface language: `auto` (system language, else English), `en`, `ja`, `vi` |
 | `elevenlabs` | `api_key` | | |
 | | `batch_model` | `scribe_v3` | Hold to speak |
 | | `realtime_model` | `scribe_v3_live` | Dictation |
@@ -136,7 +136,7 @@ Models v2 (`scribe_v2`, `scribe_v2_realtime`) are still selectable; options they
 
 ## Troubleshooting
 
-- **Hotkeys don't work / "Không có quyền đọc bàn phím"** (no permission to read the keyboard) even after adding yourself to the `input` group: if your account has *lingering* enabled (`loginctl show-user $USER -p Linger`), the systemd user manager survives logout and keeps the old groups. Reboot, or run `sudo systemctl restart user@$(id -u)` from a TTY.
+- **Hotkeys don't work / "No permission to read the keyboard"** even after adding yourself to the `input` group: if your account has *lingering* enabled (`loginctl show-user $USER -p Linger`), the systemd user manager survives logout and keeps the old groups. Reboot, or run `sudo systemctl restart user@$(id -u)` from a TTY.
 - **Text is not inserted:** check the tray tooltip, which shows which output backends are reachable. For fcitx5, make sure the addon is installed (`./install.sh --fcitx`) and fcitx5 was restarted.
 - **Detailed logs:** `RUST_LOG=voicetype=debug ~/.local/bin/voicetype`.
 
@@ -147,6 +147,7 @@ cargo build
 cargo test
 
 # Render the status pill in every state to PNG files
+# (Vietnamese texts; PILL_PREVIEW_LANG=en or ja for the other UI languages)
 PILL_PREVIEW_DIR=/tmp/pill cargo test -p voicetype --lib preview -- --ignored
 ```
 

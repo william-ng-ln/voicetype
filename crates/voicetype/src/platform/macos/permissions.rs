@@ -9,6 +9,8 @@ use objc2::runtime::Bool;
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
+use crate::i18n::tr;
+
 /// Checks microphone access, asking the user if they haven't decided yet.
 /// Returns a message for the user if recording can't work.
 pub fn check_microphone() -> Option<String> {
@@ -34,16 +36,11 @@ pub fn check_microphone() -> Option<String> {
             };
             None
         }
-        _ => Some(
-            "VoiceType không được dùng micro: bật nó trong Cài đặt hệ thống › Quyền riêng tư & \
-             Bảo mật › Micro (Microphone)."
-                .into(),
-        ),
+        _ => Some(tr().macos_microphone_denied.into()),
     }
 }
 
 /// Whether VoiceType starts at login (macOS 13+, from an .app bundle).
-#[allow(dead_code)] // see `set_autostart`
 pub fn autostart_enabled() -> bool {
     // SAFETY: plain ServiceManagement calls.
     unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
@@ -51,10 +48,6 @@ pub fn autostart_enabled() -> bool {
 
 /// Registers / unregisters the app as a login item (macOS 13+). The user
 /// may still have to approve it in System Settings › General › Login Items.
-///
-/// Not wired to the UI yet: the settings window has no "start at login"
-/// option on macOS yet.
-#[allow(dead_code)]
 pub fn set_autostart(enabled: bool) -> Result<()> {
     // SAFETY: plain ServiceManagement calls.
     let service = unsafe { SMAppService::mainAppService() };
@@ -65,7 +58,7 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
     };
     result.map_err(|e| anyhow!("login item: {}", e.localizedDescription()))?;
     if enabled && unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
-        bail!("login item needs approval in System Settings › General › Login Items");
+        bail!(tr().macos_login_item_approval);
     }
     Ok(())
 }

@@ -64,8 +64,15 @@ compile_error!("VoiceType supports Linux, Windows and macOS only");
 ///
 /// /// Whether the "output backend" choice (fcitx5 / IM) applies here.
 /// pub const HAS_OUTPUT_BACKENDS: bool;
+///
+/// /// Start at login. The state lives in the OS (autostart entry, registry
+/// /// `Run` key, login item), not in the config; called by the settings window.
+/// pub fn autostart_enabled() -> bool;
+/// pub fn set_autostart(enabled: bool) -> anyhow::Result<()>;
 /// ```
-pub use imp::{HAS_OUTPUT_BACKENDS, Platform, run_main_loop, send_command};
+pub use imp::{
+    HAS_OUTPUT_BACKENDS, Platform, autostart_enabled, run_main_loop, send_command, set_autostart,
+};
 
 /// The current platform's notifier and text sink types.
 pub type Notifier = <Platform as Backend>::Notifier;

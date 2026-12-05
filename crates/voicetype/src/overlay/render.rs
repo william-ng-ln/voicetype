@@ -6,6 +6,7 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 use super::PillMode;
 use super::fonts::Fonts;
 use crate::config::Language;
+use crate::i18n::{self, Lang};
 
 /// Logical size of the (mostly transparent) overlay surface; the pill is
 /// drawn centred inside it and sized to its content.
@@ -85,18 +86,18 @@ fn draw_body(pm: &mut Pixmap, tf: Transform, pill_w: f32) -> (f32, f32) {
 }
 
 /// Language switcher: full name, then every language's tag with the current one highlighted.
-fn render_language(pm: &mut Pixmap, s: f32, language: Language, fonts: &Fonts) {
+fn render_language(pm: &mut Pixmap, s: f32, language: Language, fonts: &Fonts, ui: Lang) {
     let tf = Transform::from_scale(s, s);
     let pad = 18.0;
     let gap = 14.0;
     let name_px = 16.0;
     let tag_px = 11.0;
     let tag_gap = 4.0;
-    let name = language.label();
+    let name = language.label_in(ui);
     // Widest name, so the pill keeps its size while cycling through languages.
     let name_w = Language::ALL
         .iter()
-        .map(|l| fonts.measure(l.label(), name_px))
+        .map(|l| fonts.measure(l.label_in(ui), name_px))
         .fold(0.0, f32::max);
     let tag_ws: Vec<f32> = Language::ALL
         .iter()
@@ -130,17 +131,24 @@ fn render_language(pm: &mut Pixmap, s: f32, language: Language, fonts: &Fonts) {
 }
 
 /// Draws `scene` into `pm` (premultiplied RGBA, `SURFACE_W`×`SURFACE_H` logical px
-/// scaled by `s`). Leaves the pixmap untouched for `PillMode::Hidden`.
+/// scaled by `s`), with texts in the current UI language. Leaves the pixmap
+/// untouched for `PillMode::Hidden`.
 pub fn render(pm: &mut Pixmap, s: f32, scene: &Scene, fonts: &Fonts) {
+    render_in(pm, s, scene, fonts, i18n::current())
+}
+
+/// [`render`] with texts in UI language `ui`.
+pub fn render_in(pm: &mut Pixmap, s: f32, scene: &Scene, fonts: &Fonts, ui: Lang) {
     if scene.flash {
-        return render_language(pm, s, scene.language, fonts);
+        return render_language(pm, s, scene.language, fonts, ui);
     }
+    let t = ui.strings();
     let tf = Transform::from_scale(s, s);
     let label = match scene.mode {
         PillMode::Hidden => return,
-        PillMode::Listening => "Đang nghe…".to_string(),
-        PillMode::Processing => "Đang xử lý…".to_string(),
-        PillMode::Dictating if scene.text.trim().is_empty() => "Đang đọc chính tả…".to_string(),
+        PillMode::Listening => t.state_listening.to_string(),
+        PillMode::Processing => t.state_processing.to_string(),
+        PillMode::Dictating if scene.text.trim().is_empty() => t.state_dictating.to_string(),
         PillMode::Dictating => scene.text.trim().to_string(),
     };
     let lang = scene.language.short();
@@ -252,6 +260,39 @@ mod tests {
         }
     }
 
+    /// Status texts and the language switcher in every UI language,
+    /// including Japanese (CJK glyphs, possibly missing from the fonts).
+    #[test]
+    fn renders_every_ui_language_without_panicking() {
+        let fonts = Fonts::load();
+        for ui in Lang::ALL {
+            for (flash, mode, text) in [
+                (false, PillMode::Listening, ""),
+                (false, PillMode::Processing, ""),
+                (false, PillMode::Dictating, ""),
+                (false, PillMode::Dictating, "今日はいい天気ですね"),
+                (true, PillMode::Hidden, ""),
+            ] {
+                for language in Language::ALL {
+                    let mut pm = Pixmap::new(SURFACE_W, SURFACE_H).unwrap();
+                    let scene = Scene {
+                        flash,
+                        mode,
+                        language,
+                        text,
+                        level: 0.5,
+                        t: 0.2,
+                    };
+                    render_in(&mut pm, 1.0, &scene, &fonts, ui);
+                    assert!(
+                        pm.data().as_chunks::<4>().0.iter().any(|p| p[3] > 0),
+                        "{ui:?} {mode:?}: something was drawn"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn long_text_keeps_the_tail() {
         let fonts = Fonts::load();
@@ -269,12 +310,18 @@ mod preview {
     use super::*;
 
     /// `PILL_PREVIEW_DIR=/some/dir cargo test -p voicetype preview -- --ignored`
-    /// writes PNGs of each state for eyeballing the design.
+    /// writes PNGs of each state for eyeballing the design. The status texts
+    /// are Vietnamese (as in the README's screenshots) unless
+    /// `PILL_PREVIEW_LANG` is `en` or `ja`.
     #[test]
     #[ignore]
     fn write_previews() {
         let dir = std::env::var("PILL_PREVIEW_DIR").expect("set PILL_PREVIEW_DIR");
         let fonts = Fonts::load();
+        let ui = std::env::var("PILL_PREVIEW_LANG")
+            .ok()
+            .and_then(|l| Lang::from_locale(&l))
+            .unwrap_or(Lang::Vi);
         let cases = [
             ("listening", PillMode::Listening, "", 0.6),
             (
@@ -302,7 +349,7 @@ mod preview {
                 level,
                 t: 0.4,
             };
-            render(&mut pm, 2.0, &scene, &fonts);
+            render_in(&mut pm, 2.0, &scene, &fonts, ui);
             pm.save_png(format!("{dir}/pill_{name}.png")).unwrap();
         }
         for lang in Language::ALL {
@@ -316,7 +363,7 @@ mod preview {
                 level: 0.0,
                 t: 0.0,
             };
-            render(&mut pm, 2.0, &scene, &fonts);
+            render_in(&mut pm, 2.0, &scene, &fonts, ui);
             pm.save_png(format!("{dir}/lang_{}.png", lang.short()))
                 .unwrap();
         }

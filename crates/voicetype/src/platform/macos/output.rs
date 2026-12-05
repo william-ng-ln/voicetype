@@ -13,6 +13,7 @@ use objc2_core_graphics::{
 };
 
 use crate::config::Config;
+use crate::i18n::tr;
 use crate::platform::TextSink;
 
 /// macOS truncates the string of a single keyboard event at 20 UTF-16 units.
@@ -38,10 +39,7 @@ impl TextSink for Output {
         if !CGPreflightPostEventAccess() {
             // Shows the system prompt / adds the app to the Accessibility list.
             CGRequestPostEventAccess();
-            bail!(
-                "VoiceType chưa có quyền Trợ năng: bật nó trong Cài đặt hệ thống › Quyền riêng tư \
-                 & Bảo mật › Trợ năng (Accessibility)"
-            );
+            bail!(tr().macos_accessibility);
         }
         let text = text.to_owned();
         // Posting sleeps between events: keep it off the async workers.
@@ -50,9 +48,9 @@ impl TextSink for Output {
 
     async fn status(&self) -> String {
         if CGPreflightPostEventAccess() {
-            "Chèn chữ: gõ phím ảo (macOS)".into()
+            tr().macos_output_status.into()
         } else {
-            "Chèn chữ: cần quyền Trợ năng (Accessibility)".into()
+            tr().macos_output_needs_accessibility.into()
         }
     }
 

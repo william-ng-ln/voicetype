@@ -17,6 +17,7 @@ use objc2_core_graphics::{
 use tokio::sync::mpsc;
 
 use crate::hotkeys::{Key, KeyAction, KeyInput};
+use crate::i18n::tr;
 
 /// Starts the event tap thread. Returns a message for the user if the tap
 /// can't be created (missing permission).
@@ -31,16 +32,11 @@ pub fn spawn(keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
         .name("event-tap".into())
         .spawn(move || run(keys, ready_tx));
     if spawned.is_err() {
-        return Some("Không khởi động được luồng phím tắt.".into());
+        return Some(tr().hotkeys_start_failed.into());
     }
     match ready_rx.recv() {
         Ok(true) => None,
-        _ => Some(
-            "Chưa có quyền theo dõi bàn phím: bật VoiceType trong Cài đặt hệ thống › \
-             Quyền riêng tư & Bảo mật › Theo dõi đầu vào (Input Monitoring), rồi khởi động \
-             lại VoiceType."
-                .into(),
-        ),
+        _ => Some(tr().macos_input_monitoring.into()),
     }
 }
 

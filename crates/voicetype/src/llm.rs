@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 use crate::config::{Language, Llm, LlmProvider};
+use crate::i18n::tr;
 use crate::stt::truncate;
 
 const ANTHROPIC_VERSION: &str = "2026-10-21";
@@ -32,7 +33,7 @@ pub async fn refine(
     text: &str,
 ) -> Result<String> {
     if cfg.api_key.trim().is_empty() {
-        bail!("Chưa nhập API key cho LLM");
+        bail!(tr().llm_no_key);
     }
     let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
     let out = match cfg.provider {
@@ -57,13 +58,17 @@ fn sanitize(input: &str, output: &str) -> String {
 }
 
 async fn post(req: reqwest::RequestBuilder, timeout: Duration) -> Result<Value> {
-    let resp = req.timeout(timeout).send().await.context("gọi LLM")?;
+    let resp = req
+        .timeout(timeout)
+        .send()
+        .await
+        .context(tr().llm_calling)?;
     let status = resp.status();
-    let body = resp.text().await.context("đọc phản hồi LLM")?;
+    let body = resp.text().await.context(tr().llm_reading)?;
     if !status.is_success() {
         bail!("LLM {status}: {}", truncate(&body, 300));
     }
-    serde_json::from_str(&body).context("phản hồi LLM không phải JSON")
+    serde_json::from_str(&body).context(tr().llm_not_json)
 }
 
 async fn openai(
@@ -86,7 +91,7 @@ async fn openai(
     v["choices"][0]["message"]["content"]
         .as_str()
         .map(str::to_string)
-        .context("phản hồi OpenAI thiếu choices[0].message.content")
+        .context(tr().llm_openai_no_content)
 }
 
 fn anthropic_url(base: &str) -> String {
@@ -124,11 +129,11 @@ async fn anthropic(
         .json(&body);
     let v = post(req, timeout).await?;
     if v["stop_reason"] == "refusal" {
-        bail!("Claude từ chối xử lý đoạn này");
+        bail!(tr().llm_claude_refused);
     }
     let text: String = v["content"]
         .as_array()
-        .context("phản hồi Anthropic thiếu content")?
+        .context(tr().llm_anthropic_no_content)?
         .iter()
         .filter(|b| b["type"] == "text")
         .filter_map(|b| b["text"].as_str())

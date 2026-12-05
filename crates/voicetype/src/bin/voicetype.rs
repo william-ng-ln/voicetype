@@ -5,12 +5,18 @@
 //! ([`platform::run_main_loop`]); the daemon itself runs a tokio runtime on
 //! another thread. See `platform/mod.rs` for the contract.
 
+// Release builds on Windows are GUI programs: no console window pops up when
+// started at logon or from the Start menu. CLI subcommands attach to the
+// console of the terminal they were started from instead (see `attach_console`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use anyhow::{Context, Result};
 use tokio::sync::{mpsc, watch};
 
 use voicetype::app::{App, AppEvent};
 use voicetype::config::Config;
 use voicetype::hotkeys::{self, HotkeyEvent};
+use voicetype::i18n::{self, fill, tr};
 use voicetype::ipc::{Command, StartError};
 use voicetype::platform::{self, Backend, Notify, Platform};
 use voicetype::tray::{TrayModel, TrayState};
@@ -24,6 +30,14 @@ fn main() -> Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        attach_console();
+        // CLI messages follow the configured UI language (the daemon sets it
+        // itself once it has loaded the config).
+        if let Ok(cfg) = Config::load() {
+            i18n::set(cfg.ui_language);
+        }
+    }
     match args.first().map(String::as_str) {
         None => platform::run_main_loop(|| {
             tokio::runtime::Builder::new_multi_thread()
@@ -33,9 +47,7 @@ fn main() -> Result<()> {
                 .block_on(run_daemon())
         }),
         Some("-h" | "--help" | "help") => {
-            println!(
-                "Usage: voicetype [COMMAND]\n\nWithout a command, runs the daemon.\n\nCommands:"
-            );
+            println!("{}", tr().cli_usage);
             for c in Command::ALL {
                 println!("  {}", c.cli_name());
             }
@@ -43,7 +55,7 @@ fn main() -> Result<()> {
         }
         Some(cmd) => {
             let cmd = Command::from_cli(cmd)
-                .with_context(|| format!("unknown command {cmd:?} (see --help)"))?;
+                .with_context(|| fill(tr().cli_unknown_command, &[&format!("{cmd:?}")]))?;
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
@@ -58,7 +70,7 @@ async fn run_daemon() -> Result<()> {
     let platform = match Platform::start(tx.clone()).await {
         Ok(p) => p,
         Err(StartError::AlreadyRunning) => {
-            eprintln!("VoiceType is already running.");
+            eprintln!("{}", tr().cli_already_running);
             return Ok(());
         }
         Err(StartError::Other(e)) => return Err(e),
@@ -70,8 +82,8 @@ async fn run_daemon() -> Result<()> {
         Err(e) => {
             notifier
                 .notify(
-                    "Lỗi đọc cấu hình",
-                    &format!("{e:#}\nDùng cấu hình mặc định."),
+                    tr().config_error,
+                    &format!("{e:#}\n{}", tr().using_default_config),
                     0,
                     8000,
                 )
@@ -79,6 +91,7 @@ async fn run_daemon() -> Result<()> {
             Config::default()
         }
     };
+    i18n::set(cfg.ui_language);
 
     let model = TrayModel {
         state: TrayState::Idle,
@@ -86,6 +99,7 @@ async fn run_daemon() -> Result<()> {
         llm_enabled: cfg.llm.enabled,
         output_status: String::new(),
         warning: None,
+        ui_language: i18n::current(),
     };
     let tray = match platform.spawn_tray(model, tx.clone()).await {
         Ok(t) => Some(t),
@@ -101,7 +115,7 @@ async fn run_daemon() -> Result<()> {
     if let Some(warning) = platform.spawn_key_source(keys_tx) {
         tracing::warn!("{warning}");
         notifier
-            .notify("Phím tắt không hoạt động", &warning, 0, 15000)
+            .notify(tr().hotkeys_unavailable, &warning, 0, 15000)
             .await;
         let _ = tx.send(AppEvent::Warning(Some(warning)));
     }
@@ -153,3 +167,18 @@ async fn run_daemon() -> Result<()> {
     drop(platform);
     Ok(())
 }
+
+/// On Windows, a release build has no console of its own (GUI subsystem):
+/// attach to the console of the parent process (the terminal), if any, so
+/// that CLI output and errors show up there.
+#[cfg(windows)]
+fn attach_console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // Fails harmlessly when there is no parent console or we already have one
+    // (debug builds are console programs).
+    // SAFETY: plain Win32 call without pointers.
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}

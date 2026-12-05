@@ -18,6 +18,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 use super::hotkeys::INJECTED_MARKER;
 use crate::config::Config;
+use crate::i18n::tr;
 use crate::platform::TextSink;
 
 /// Inputs per `SendInput` call: long texts go in pieces so slow apps keep up.
@@ -45,7 +46,7 @@ impl TextSink for Output {
     }
 
     async fn status(&self) -> String {
-        "Chèn chữ: gõ phím Unicode (SendInput)".into()
+        tr().windows_output_status.into()
     }
 
     fn reconfigure(&self, _cfg: &Config) {}

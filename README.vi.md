@@ -33,6 +33,8 @@ sudo usermod -aG input $USER   # một lần, rồi đăng xuất/đăng nhập 
 
 Sau đó mở **VoiceType Settings** (hoặc click icon tray) để nhập API key.
 
+Giao diện (cài đặt, menu tray, thông báo, pill) có tiếng Anh, tiếng Nhật và tiếng Việt. Mặc định theo ngôn ngữ của hệ thống (nếu không thuộc ba thứ tiếng này thì dùng tiếng Anh); đổi trong Cài đặt → Chung → Ngôn ngữ giao diện. Đây là thiết lập riêng, khác với ngôn ngữ giọng nói dùng để nhận dạng. Cũng trong mục Chung có tuỳ chọn tự chạy khi đăng nhập.
+
 Muốn dùng hướng B thay cho fcitx5: vào System Settings → Keyboard → Virtual Keyboard → chọn **VoiceType**.
 
 ## Phím tắt mặc định
@@ -41,7 +43,7 @@ Muốn dùng hướng B thay cho fcitx5: vào System Settings → Keyboard → V
 |---|---|
 | Giữ `Alt+Meta` | Giữ để nói, nhả ra thì chữ được chèn |
 | `Meta+Shift+T` | Bật/tắt đọc chính tả realtime (chữ tạm hiện gạch chân, chốt câu khi ngừng nói) |
-| `Meta+Shift+L` | Đổi ngôn ngữ: Auto → Tiếng Việt → English → 日本語 |
+| `Meta+Shift+L` | Đổi ngôn ngữ giọng nói: Tự động → Tiếng Việt → English → 日本語 |
 
 Có thể điều khiển qua dòng lệnh, ví dụ để gán vào KDE Custom Shortcuts:
 
@@ -55,7 +57,7 @@ Khi đang nghe, đọc chính tả hoặc xử lý, một pill nhỏ hiện ở 
 
 ## Cấu hình
 
-Tệp `~/.config/voicetype/config.toml` (quyền 600, vì chứa API key). LLM hỗ trợ:
+Tệp `~/.config/voicetype/config.toml` (quyền 600, vì chứa API key). `language` là ngôn ngữ giọng nói (`auto`, `vi`, `en`, `ja`), `ui_language` là ngôn ngữ giao diện (`auto`, `en`, `ja`, `vi`). LLM hỗ trợ:
 
 - **OpenAI-compatible**: base URL gồm `/v1`, gọi `<URL>/chat/completions`.
 - **Anthropic**: gọi `<URL>/v1/messages`.

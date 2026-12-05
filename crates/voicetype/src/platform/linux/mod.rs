@@ -4,8 +4,10 @@
 //! - text output: fcitx5 addon or `voicetype-im` over D-Bus ([`output`]);
 //! - tray: StatusNotifierItem via ksni ([`tray`]);
 //! - pill window: wlr-layer-shell ([`overlay`]);
-//! - notifications: `org.freedesktop.Notifications` ([`notify`]).
+//! - notifications: `org.freedesktop.Notifications` ([`notify`]);
+//! - start at login: XDG autostart entry ([`autostart`]).
 
+mod autostart;
 mod hotkeys;
 pub mod ipc;
 mod notify;
@@ -25,6 +27,7 @@ use crate::overlay::Overlay;
 use crate::platform::Backend;
 use crate::tray::{StatusUi, TrayModel};
 
+pub use autostart::{autostart_enabled, set_autostart};
 pub use ipc::send_command;
 pub use notify::Notifier;
 pub use output::Output;

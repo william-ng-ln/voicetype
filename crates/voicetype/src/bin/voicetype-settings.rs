@@ -1,6 +1,9 @@
 //! VoiceType settings window (egui). Saves the config file and asks the
 //! running daemon to reload it.
 
+// No console window for release builds on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
@@ -10,19 +13,28 @@ use voicetype::config::{
     REALTIME_MODELS, config_path, is_scribe_v3,
 };
 use voicetype::hotkeys::Combo;
+use voicetype::i18n::{self, Lang, UiLanguage, fill, system_lang, tr};
 use voicetype::ipc::Command;
 use voicetype::platform;
 
 fn main() -> eframe::Result {
+    // The window title needs the UI language before the window exists.
+    if let Ok(cfg) = Config::load() {
+        i18n::set(cfg.ui_language);
+    }
+    // Japanese and other glyphs missing from egui's built-in fonts come from
+    // the OS's own fonts (eframe's `system_fonts` feature, on by default in
+    // `NativeOptions::system_font_fallback`).
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("VoiceType – Cài đặt")
+            .with_title(tr().settings_title)
             .with_app_id("voicetype-settings")
             .with_inner_size([620.0, 760.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "VoiceType – Cài đặt",
+        // App name (window class / storage key), not shown.
+        "VoiceType Settings",
         options,
         Box::new(|_cc| Ok(Box::new(Settings::new()))),
     )
@@ -45,6 +57,10 @@ struct Settings {
     rt: tokio::runtime::Runtime,
     el_test: Slot,
     llm_test: Slot,
+    /// Start at login, as currently set in the OS (not part of the config).
+    autostart: bool,
+    /// UI language the window title was last set for.
+    title_lang: Lang,
 }
 
 impl Settings {
@@ -53,6 +69,7 @@ impl Settings {
             Ok(c) => (c, None),
             Err(e) => (Config::default(), Some(format!("{e:#}"))),
         };
+        i18n::set(cfg.ui_language);
         Settings {
             keyterms_text: cfg.elevenlabs.keyterms.join("\n"),
             secondary_text: cfg.elevenlabs.secondary_languages.join(", "),
@@ -66,15 +83,17 @@ impl Settings {
             rt: tokio::runtime::Runtime::new().expect("tokio runtime"),
             el_test: Slot::default(),
             llm_test: Slot::default(),
+            autostart: platform::autostart_enabled(),
+            title_lang: i18n::current(),
         }
     }
 
     fn hotkey_errors(&self) -> Vec<String> {
         let h = &self.cfg.hotkeys;
         [
-            ("Giữ để nói", &h.hold_to_speak),
-            ("Đọc chính tả", &h.dictation),
-            ("Đổi ngôn ngữ", &h.change_language),
+            (tr().hk_hold, &h.hold_to_speak),
+            (tr().hk_dictation, &h.dictation),
+            (tr().hk_change_language, &h.change_language),
         ]
         .iter()
         .filter_map(|(name, s)| Combo::parse(s).err().map(|e| format!("{name}: {e}")))
@@ -83,14 +102,14 @@ impl Settings {
 
     fn save(&mut self) {
         if let Err(e) = self.cfg.save() {
-            self.status = Some(Err(format!("Lưu thất bại: {e:#}")));
+            self.status = Some(Err(fill(tr().save_failed, &[&format_args!("{e:#}")])));
             return;
         }
         self.saved = self.cfg.clone();
         let reloaded = self.rt.block_on(platform::send_command(Command::Reload));
         self.status = Some(match reloaded {
-            Ok(()) => Ok("Đã lưu và áp dụng.".into()),
-            Err(_) => Ok("Đã lưu. (Daemon chưa chạy: cấu hình sẽ áp dụng khi khởi động.)".into()),
+            Ok(()) => Ok(tr().saved_applied.into()),
+            Err(_) => Ok(tr().saved_not_running.into()),
         });
     }
 
@@ -98,14 +117,14 @@ impl Settings {
         let el = self.cfg.elevenlabs.clone();
         let slot = self.el_test.clone();
         let ctx = ctx.clone();
-        *slot.lock().unwrap() = Some(Ok("Đang kiểm tra…".into()));
+        *slot.lock().unwrap() = Some(Ok(tr().checking.into()));
         self.rt.spawn(async move {
             // One second of silence: checks the key, the model and connectivity.
             let silence = vec![0i16; 16_000];
             let res =
                 voicetype::stt::transcribe(&reqwest::Client::new(), &el, Language::Auto, &silence)
                     .await
-                    .map(|_| "OK – ElevenLabs hoạt động.".to_string())
+                    .map(|_| tr().el_ok.to_string())
                     .map_err(|e| format!("{e:#}"));
             *slot.lock().unwrap() = Some(res);
             ctx.request_repaint();
@@ -117,7 +136,7 @@ impl Settings {
         let lang = self.cfg.language;
         let slot = self.llm_test.clone();
         let ctx = ctx.clone();
-        *slot.lock().unwrap() = Some(Ok("Đang kiểm tra…".into()));
+        *slot.lock().unwrap() = Some(Ok(tr().checking.into()));
         let sample = match lang {
             Language::Ja => "きょうはいいてんきですね",
             Language::En => "hello how are you today i am fine thank you",
@@ -153,7 +172,7 @@ fn secret(ui: &mut egui::Ui, value: &mut String, show: &mut bool) {
                 .password(!*show)
                 .desired_width(380.0),
         );
-        ui.checkbox(show, "Hiện");
+        ui.checkbox(show, tr().show_secret);
     });
 }
 
@@ -165,7 +184,7 @@ fn model_combo(ui: &mut egui::Ui, id: &str, value: &mut String, known: &[&str]) 
         .show_ui(ui, |ui| {
             for m in known {
                 let label = if *m == known[0] {
-                    format!("{m} (mới nhất)")
+                    fill(tr().model_latest, &[m])
                 } else {
                     m.to_string()
                 };
@@ -180,29 +199,57 @@ fn grid_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.end_row();
 }
 
+/// Label of a `ui_language` choice: each language in its own name.
+fn ui_language_label(l: UiLanguage) -> String {
+    match l {
+        UiLanguage::Auto => fill(tr().ui_language_auto, &[&system_lang().native_name()]),
+        other => other.resolve().native_name().to_string(),
+    }
+}
+
+impl Settings {
+    fn set_autostart(&mut self, enabled: bool) {
+        match platform::set_autostart(enabled) {
+            Ok(()) => self.status = None,
+            Err(e) => {
+                self.status = Some(Err(fill(tr().autostart_error, &[&format_args!("{e:#}")])))
+            }
+        }
+        // Show what the OS actually has now (e.g. macOS may need approval).
+        self.autostart = platform::autostart_enabled();
+    }
+}
+
 impl eframe::App for Settings {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Re-label everything as soon as the UI language selector changes
+        // (it only reaches the daemon after Save).
+        i18n::set(self.cfg.ui_language);
+        if i18n::current() != self.title_lang {
+            self.title_lang = i18n::current();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(tr().settings_title.into()));
+        }
         egui::Panel::bottom("actions").show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let errors = self.hotkey_errors();
                 let dirty = self.cfg != self.saved;
                 if ui
-                    .add_enabled(errors.is_empty() && dirty, egui::Button::new("💾 Lưu"))
+                    .add_enabled(errors.is_empty() && dirty, egui::Button::new(tr().save))
                     .clicked()
                 {
                     self.save();
                 }
                 if ui
-                    .add_enabled(dirty, egui::Button::new("Hoàn tác"))
+                    .add_enabled(dirty, egui::Button::new(tr().revert))
                     .clicked()
                 {
                     self.cfg = self.saved.clone();
                     self.keyterms_text = self.cfg.elevenlabs.keyterms.join("\n");
                     self.secondary_text = self.cfg.elevenlabs.secondary_languages.join(", ");
                 }
-                if ui.button("Đóng").clicked() {
+                if ui.button(tr().close).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if let Some(e) = errors.first() {
@@ -217,28 +264,72 @@ impl eframe::App for Settings {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if let Some(e) = &self.load_error {
-                    ui.colored_label(egui::Color32::from_rgb(210, 70, 70), format!("Lỗi đọc cấu hình: {e}"));
+                    ui.colored_label(
+                        egui::Color32::from_rgb(210, 70, 70),
+                        fill(tr().settings_read_error, &[e]),
+                    );
                 }
-                ui.weak(format!("Tệp cấu hình: {}", config_path().display()));
+                ui.weak(fill(tr().config_file, &[&config_path().display()]));
                 ui.add_space(4.0);
 
-                ui.heading("ElevenLabs (nhận dạng giọng nói)");
-                egui::Grid::new("el").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    grid_row(ui, "API key", |ui| secret(ui, &mut self.cfg.elevenlabs.api_key, &mut self.show_el_key));
-                    grid_row(ui, "API base URL", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.cfg.elevenlabs.base_url).desired_width(380.0));
-                    });
-                    grid_row(ui, "Model (giữ để nói)", |ui| {
-                        model_combo(ui, "batch_model", &mut self.cfg.elevenlabs.batch_model, &BATCH_MODELS);
-                    });
-                    grid_row(ui, "Model (realtime)", |ui| {
-                        model_combo(ui, "rt_model", &mut self.cfg.elevenlabs.realtime_model, &REALTIME_MODELS);
-                    });
+                ui.heading(tr().general_heading);
+                ui.horizontal(|ui| {
+                    ui.label(tr().ui_language);
+                    egui::ComboBox::from_id_salt("ui_language")
+                        .selected_text(ui_language_label(self.cfg.ui_language))
+                        .show_ui(ui, |ui| {
+                            for l in UiLanguage::ALL {
+                                ui.selectable_value(
+                                    &mut self.cfg.ui_language,
+                                    l,
+                                    ui_language_label(l),
+                                );
+                            }
+                        });
                 });
+                ui.weak(tr().ui_language_note);
+                let mut autostart = self.autostart;
+                if ui.checkbox(&mut autostart, tr().autostart).changed() {
+                    self.set_autostart(autostart);
+                }
+
+                ui.separator();
+
+                ui.heading(tr().el_heading);
+                egui::Grid::new("el")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        grid_row(ui, tr().api_key, |ui| {
+                            secret(ui, &mut self.cfg.elevenlabs.api_key, &mut self.show_el_key)
+                        });
+                        grid_row(ui, tr().api_base_url, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.cfg.elevenlabs.base_url)
+                                    .desired_width(380.0),
+                            );
+                        });
+                        grid_row(ui, tr().model_hold, |ui| {
+                            model_combo(
+                                ui,
+                                "batch_model",
+                                &mut self.cfg.elevenlabs.batch_model,
+                                &BATCH_MODELS,
+                            );
+                        });
+                        grid_row(ui, tr().model_realtime, |ui| {
+                            model_combo(
+                                ui,
+                                "rt_model",
+                                &mut self.cfg.elevenlabs.realtime_model,
+                                &REALTIME_MODELS,
+                            );
+                        });
+                    });
                 let v3_live = is_scribe_v3(&self.cfg.elevenlabs.realtime_model);
 
                 ui.add_space(4.0);
-                ui.label("Ngắt câu khi đọc chính tả:");
+                ui.label(tr().commit_heading);
                 ui.add_enabled_ui(v3_live, |ui| {
                     ui.radio_value(
                         &mut self.cfg.elevenlabs.commit_strategy,
@@ -246,28 +337,33 @@ impl eframe::App for Settings {
                         CommitStrategy::TurnPrediction.label(),
                     );
                 });
-                ui.radio_value(&mut self.cfg.elevenlabs.commit_strategy, CommitStrategy::Vad, CommitStrategy::Vad.label());
-                if !v3_live && self.cfg.elevenlabs.commit_strategy == CommitStrategy::TurnPrediction {
-                    ui.weak("Model realtime này không hỗ trợ turn prediction: sẽ dùng VAD.");
+                ui.radio_value(
+                    &mut self.cfg.elevenlabs.commit_strategy,
+                    CommitStrategy::Vad,
+                    CommitStrategy::Vad.label(),
+                );
+                if !v3_live && self.cfg.elevenlabs.commit_strategy == CommitStrategy::TurnPrediction
+                {
+                    ui.weak(tr().no_turn_prediction);
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Chốt câu sau khi im lặng");
-                    ui.add(egui::Slider::new(&mut self.cfg.elevenlabs.vad_silence_secs, 0.2..=3.0).suffix(" s"));
+                    ui.label(tr().commit_after_silence);
+                    ui.add(
+                        egui::Slider::new(&mut self.cfg.elevenlabs.vad_silence_secs, 0.2..=3.0)
+                            .suffix(" s"),
+                    );
                 });
 
                 ui.add_space(4.0);
                 ui.add_enabled_ui(v3_live, |ui| {
-                    ui.checkbox(
-                        &mut self.cfg.elevenlabs.multilingual,
-                        "Chế độ Auto: theo kịp khi đổi ngôn ngữ giữa câu (multilingual, chỉ v3 Live)",
-                    );
+                    ui.checkbox(&mut self.cfg.elevenlabs.multilingual, tr().multilingual);
                 });
-                ui.weak("Tài liệu ElevenLabs: chế độ này dễ nhận nhầm câu rất ngắn hoặc tiếng nói nền.");
+                ui.weak(tr().multilingual_note);
                 ui.horizontal(|ui| {
-                    ui.label("Ngôn ngữ phụ");
+                    ui.label(tr().secondary_languages);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.secondary_text)
-                            .hint_text("vd: en, ja")
+                            .hint_text(tr().secondary_hint)
                             .desired_width(200.0),
                     );
                     if r.changed() {
@@ -279,10 +375,10 @@ impl eframe::App for Settings {
                             .collect();
                     }
                 });
-                ui.weak("Dùng khi đã chọn một ngôn ngữ cụ thể mà hay nói xen ngôn ngữ khác (giữ để nói: chỉ scribe_v3).");
+                ui.weak(tr().secondary_note);
 
                 ui.add_space(4.0);
-                ui.label("Từ khoá ưu tiên (mỗi dòng một từ/cụm: tên riêng, thuật ngữ):");
+                ui.label(tr().keyterms);
                 let r = ui.add(
                     egui::TextEdit::multiline(&mut self.keyterms_text)
                         .desired_rows(3)
@@ -297,16 +393,17 @@ impl eframe::App for Settings {
                         .filter(|l| !l.is_empty())
                         .collect();
                 }
-                ui.weak("⚠ ElevenLabs tính thêm phí khi dùng từ khoá. Giới hạn realtime: 100 từ, tổng 1000 ký tự.");
+                ui.weak(tr().keyterms_cost);
                 ui.horizontal(|ui| {
-                    if ui.button("Kiểm tra ElevenLabs").clicked() {
+                    if ui.button(tr().test_elevenlabs).clicked() {
                         self.test_elevenlabs(&ctx);
                     }
                     show_result(ui, &self.el_test.lock().unwrap());
                 });
 
                 ui.separator();
-                ui.heading("Ngôn ngữ");
+                ui.heading(tr().speech_language_heading);
+                ui.weak(tr().speech_language_note);
                 ui.horizontal(|ui| {
                     for l in Language::ALL {
                         ui.radio_value(&mut self.cfg.language, l, l.label());
@@ -314,52 +411,60 @@ impl eframe::App for Settings {
                 });
 
                 ui.separator();
-                ui.heading("LLM sửa lỗi (tuỳ chọn)");
-                ui.checkbox(&mut self.cfg.llm.enabled, "Dùng LLM để sửa chính tả, dấu câu, từ nghe nhầm");
+                ui.heading(tr().llm_heading);
+                ui.checkbox(&mut self.cfg.llm.enabled, tr().llm_enable);
                 ui.add_enabled_ui(self.cfg.llm.enabled, |ui| {
-                    egui::Grid::new("llm").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                        grid_row(ui, "Loại API", |ui| {
-                            ui.horizontal(|ui| {
-                                for p in [LlmProvider::OpenAi, LlmProvider::Anthropic] {
-                                    ui.radio_value(&mut self.cfg.llm.provider, p, p.label());
-                                }
+                    egui::Grid::new("llm")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            grid_row(ui, tr().llm_api_type, |ui| {
+                                ui.horizontal(|ui| {
+                                    for p in [LlmProvider::OpenAi, LlmProvider::Anthropic] {
+                                        ui.radio_value(&mut self.cfg.llm.provider, p, p.label());
+                                    }
+                                });
+                            });
+                            let provider = self.cfg.llm.provider;
+                            grid_row(ui, tr().llm_gateway_url, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.cfg.llm.base_url)
+                                        .hint_text(provider.default_base_url())
+                                        .desired_width(380.0),
+                                );
+                            });
+                            grid_row(ui, tr().api_key, |ui| {
+                                secret(ui, &mut self.cfg.llm.api_key, &mut self.show_llm_key)
+                            });
+                            grid_row(ui, tr().model, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.cfg.llm.model)
+                                        .hint_text(provider.default_model())
+                                        .desired_width(380.0),
+                                );
+                            });
+                            grid_row(ui, tr().timeout, |ui| {
+                                ui.add(
+                                    egui::Slider::new(&mut self.cfg.llm.timeout_secs, 2..=60)
+                                        .suffix(" s"),
+                                );
                             });
                         });
-                        let provider = self.cfg.llm.provider;
-                        grid_row(ui, "API gateway URL", |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.cfg.llm.base_url)
-                                    .hint_text(provider.default_base_url())
-                                    .desired_width(380.0),
-                            );
-                        });
-                        grid_row(ui, "API key", |ui| secret(ui, &mut self.cfg.llm.api_key, &mut self.show_llm_key));
-                        grid_row(ui, "Model", |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.cfg.llm.model)
-                                    .hint_text(provider.default_model())
-                                    .desired_width(380.0),
-                            );
-                        });
-                        grid_row(ui, "Timeout", |ui| {
-                            ui.add(egui::Slider::new(&mut self.cfg.llm.timeout_secs, 2..=60).suffix(" s"));
-                        });
-                    });
                     ui.weak(match self.cfg.llm.provider {
-                        LlmProvider::OpenAi => "OpenAI-compatible: URL gốc gồm /v1, app gọi <URL>/chat/completions.",
-                        LlmProvider::Anthropic => "Anthropic: app gọi <URL>/v1/messages.",
+                        LlmProvider::OpenAi => tr().llm_openai_note,
+                        LlmProvider::Anthropic => tr().llm_anthropic_note,
                     });
-                    ui.label("Prompt hệ thống:");
+                    ui.label(tr().system_prompt);
                     ui.add(
                         egui::TextEdit::multiline(&mut self.cfg.llm.prompt)
                             .desired_rows(5)
                             .desired_width(f32::INFINITY),
                     );
                     ui.horizontal(|ui| {
-                        if ui.button("Khôi phục prompt mặc định").clicked() {
+                        if ui.button(tr().reset_prompt).clicked() {
                             self.cfg.llm.prompt = DEFAULT_LLM_PROMPT.into();
                         }
-                        if ui.button("Kiểm tra LLM").clicked() {
+                        if ui.button(tr().test_llm).clicked() {
                             self.test_llm(&ctx);
                         }
                     });
@@ -367,31 +472,31 @@ impl eframe::App for Settings {
                 });
 
                 ui.separator();
-                ui.heading("Phím tắt");
-                egui::Grid::new("keys").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    grid_row(ui, "Giữ để nói", |ui| {
-                        ui.text_edit_singleline(&mut self.cfg.hotkeys.hold_to_speak);
+                ui.heading(tr().shortcuts_heading);
+                egui::Grid::new("keys")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        grid_row(ui, tr().hk_hold, |ui| {
+                            ui.text_edit_singleline(&mut self.cfg.hotkeys.hold_to_speak);
+                        });
+                        grid_row(ui, tr().hk_dictation, |ui| {
+                            ui.text_edit_singleline(&mut self.cfg.hotkeys.dictation);
+                        });
+                        grid_row(ui, tr().hk_change_language, |ui| {
+                            ui.text_edit_singleline(&mut self.cfg.hotkeys.change_language);
+                        });
                     });
-                    grid_row(ui, "Đọc chính tả (bật/tắt)", |ui| {
-                        ui.text_edit_singleline(&mut self.cfg.hotkeys.dictation);
-                    });
-                    grid_row(ui, "Đổi ngôn ngữ", |ui| {
-                        ui.text_edit_singleline(&mut self.cfg.hotkeys.change_language);
-                    });
-                });
-                ui.weak("Dạng: Ctrl / Alt / Shift / Meta + phím, ví dụ Alt+Meta, Meta+Shift+T, Ctrl+F9.");
+                ui.weak(tr().shortcuts_format);
 
                 ui.separator();
-                ui.heading("Hiển thị");
-                ui.checkbox(
-                    &mut self.cfg.overlay.enabled,
-                    "Hiện pill trạng thái ở giữa, phía trên thanh taskbar khi đang nghe / đọc chính tả",
-                );
+                ui.heading(tr().display_heading);
+                ui.checkbox(&mut self.cfg.overlay.enabled, tr().overlay_enable);
 
                 ui.separator();
-                ui.heading("Micro");
+                ui.heading(tr().mic_heading);
                 let current = if self.cfg.audio.device.is_empty() {
-                    "Mặc định của hệ thống".to_string()
+                    tr().mic_default.to_string()
                 } else {
                     self.devices
                         .iter()
@@ -399,25 +504,28 @@ impl eframe::App for Settings {
                         .map(|(_, d)| d.clone())
                         .unwrap_or_else(|| self.cfg.audio.device.clone())
                 };
-                egui::ComboBox::from_id_salt("mic").selected_text(current).width(400.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.cfg.audio.device, String::new(), "Mặc định của hệ thống");
-                    for (id, desc) in &self.devices {
-                        ui.selectable_value(&mut self.cfg.audio.device, id.clone(), desc);
-                    }
-                });
+                egui::ComboBox::from_id_salt("mic")
+                    .selected_text(current)
+                    .width(400.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.cfg.audio.device,
+                            String::new(),
+                            tr().mic_default,
+                        );
+                        for (id, desc) in &self.devices {
+                            ui.selectable_value(&mut self.cfg.audio.device, id.clone(), desc);
+                        }
+                    });
 
                 // fcitx5 addon / Wayland input method: Linux only.
                 if platform::HAS_OUTPUT_BACKENDS {
                     ui.separator();
-                    ui.heading("Cách chèn chữ");
+                    ui.heading(tr().output_heading);
                     for b in OutputBackend::ALL {
                         ui.radio_value(&mut self.cfg.output.backend, b, b.label());
                     }
-                    ui.weak(
-                        "fcitx5 addon: cài addon VoiceType cho fcitx5 (khuyên dùng).\n\
-                         VoiceType IM: chọn “VoiceType” trong System Settings → Keyboard → Virtual Keyboard \
-                         (thay cho fcitx5).",
-                    );
+                    ui.weak(tr().output_note);
                 }
             });
         });
