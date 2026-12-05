@@ -1,0 +1,105 @@
+# Continuous integration: format, lint, build and test on Linux, Windows and macOS,
+# plus a separate build of the Linux-only fcitx5 addon (C++/CMake).
+#
+# Runs on every branch push (porting work is verified by pushing e.g. port/windows and
+# watching this workflow) and on pull requests into main.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  pull_request:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  workflow_dispatch:
+
+# One run per branch/PR at a time; a newer push cancels the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: short
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  rust:
+    name: ${{ matrix.name }}
+    # Each OS reports on its own: a macOS failure must not cancel the Windows run.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        # alsa-sys (cpal) links libasound; the rest are pkg-config probes of eframe/winit
+        # (xkbcommon, wayland, fontconfig). wayland and fontconfig are dlopen'ed at run time,
+        # but having the -dev packages keeps -sys build scripts happy. zbus is pure Rust;
+        # libdbus is only listed for tools that probe it.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
+            libfontconfig1-dev libdbus-1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build
+        # Plain rustc warnings (unused imports, dead code under a cfg, ...) are errors on every
+        # OS, so platform-specific code stays clean.
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  fcitx5-addon:
+    name: fcitx5 addon (Linux)
+    runs-on: ubuntu-latest
+    # Ubuntu's fcitx5 packaging may lag upstream; a failure here is reported but does not
+    # fail the workflow. Remove continue-on-error once it has been green for a while.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install fcitx5 development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake extra-cmake-modules g++ pkg-config \
+            libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev fcitx5-modules-dev
+      - name: Configure
+        run: cmake -S fcitx5-addon -B fcitx5-addon/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+      - name: Build
+        run: cmake --build fcitx5-addon/build --parallel
+      - name: Install into a staging dir
+        run: DESTDIR="$RUNNER_TEMP/stage" cmake --install fcitx5-addon/build && find "$RUNNER_TEMP/stage" -type f

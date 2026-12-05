@@ -290,7 +290,8 @@ pub enum OutputBackend {
 }
 
 impl OutputBackend {
-    pub const ALL: [OutputBackend; 3] = [OutputBackend::Auto, OutputBackend::Fcitx, OutputBackend::Im];
+    pub const ALL: [OutputBackend; 3] =
+        [OutputBackend::Auto, OutputBackend::Fcitx, OutputBackend::Im];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -368,7 +369,6 @@ impl Config {
     /// Writes the config atomically with owner-only permissions (it holds API keys).
     pub fn save(&self) -> Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
 
         let dir = config_dir();
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -376,11 +376,13 @@ impl Config {
         let tmp = path.with_extension("toml.tmp");
         let text = toml::to_string_pretty(self)?;
         {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            // Owner-only on unix. On Windows the file inherits the ACL of the
+            // user's profile directory, which is already private.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            let mut f = opts
                 .open(&tmp)
                 .with_context(|| format!("writing {}", tmp.display()))?;
             f.write_all(text.as_bytes())?;
@@ -397,7 +399,8 @@ mod tests {
 
     #[test]
     fn migrates_v0_defaults_to_scribe_v3() {
-        let old = "[elevenlabs]\nbatch_model = \"scribe_v2\"\nrealtime_model = \"scribe_v2_realtime\"\n";
+        let old =
+            "[elevenlabs]\nbatch_model = \"scribe_v2\"\nrealtime_model = \"scribe_v2_realtime\"\n";
         let mut cfg: Config = toml::from_str(old).unwrap();
         assert_eq!(cfg.version, 0);
         cfg.migrate();

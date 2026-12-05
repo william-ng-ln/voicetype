@@ -1,0 +1,73 @@
+# Platform layer
+
+VoiceType is a single crate, `voicetype`, with two binaries:
+
+- `voicetype`: the daemon, plus CLI commands (`voicetype reload`, ...);
+- `voicetype-settings`: the egui settings window.
+
+All OS-specific code lives under `src/platform/<os>/`. Exactly one of them
+is compiled (`platform/mod.rs` selects it with `#[cfg(target_os)]` and
+re-exports it). Everything outside `platform/` is shared and must compile
+everywhere.
+
+| Module | Shared logic |
+|---|---|
+| `app.rs` | The engine: state machine, recording, STT, LLM, output |
+| `hotkeys.rs` | `Key` (platform-neutral key names), shortcut parsing, `Matcher` |
+| `overlay/` | Pill state (`PillState`), drawing (`render`, `Scene`), fonts, `Overlay` handle |
+| `tray.rs` | `TrayModel`: icon, tooltip text and menu tree; `StatusUi` handle |
+| `ipc.rs` | `Command` (control channel), `local_socket` transport (named pipe / unix socket) |
+| `text.rs` | Joining dictated segments (spacing, CJK) |
+| `config.rs`, `audio.rs` (cpal), `stt.rs`, `llm.rs` | As named |
+
+## What a platform must provide
+
+Each `platform/<os>/mod.rs` exports:
+
+```rust
+pub const HAS_OUTPUT_BACKENDS: bool;     // show the fcitx5/IM choice in settings (Linux only)
+pub fn run_main_loop<F>(daemon: F) -> anyhow::Result<()>
+    where F: FnOnce() -> anyhow::Result<()> + Send + 'static;
+pub async fn send_command(cmd: ipc::Command) -> anyhow::Result<()>;
+pub struct Platform;                     // implements platform::Backend
+```
+
+and `Platform` implements `platform::Backend` (the compiler checks the
+signatures; see the docs in `platform/mod.rs`):
+
+| Item | Contract |
+|---|---|
+| `start(events)` | Claim the single-instance lock and serve the control channel; commands become `AppEvent`s via `Command::event()`. `Err(StartError::AlreadyRunning)` if another daemon of this user runs. |
+| `notifier()` | `Notify::notify(summary, body, replaces, timeout_ms) -> id`. Never fails (log instead). |
+| `text_sink(cfg)` | `TextSink`: `commit(text)` types text into the focused field. `supports_preedit()`: `false` means the engine never calls `set_preedit`/`clear_preedit` and the live transcript is shown only in the pill. `status()` is one tooltip line. |
+| `spawn_tray(model, events)` | Show the tray icon from `TrayModel` (`icon()`, `title()`, `tooltip()`, `menu()`); send the `AppEvent` of a chosen entry, and `activate_event()` on left click. Return a `StatusUi::new(|model| ...)` that queues updates (must not block). |
+| `spawn_overlay(level)` | Create the pill window (hidden); return `Overlay::new(|msg| ...)` that queues `PillMsg`s to it. The window: transparent, always on top (above panels / taskbar / Dock), never focused or activated, click-through, `SURFACE_W`×`SURFACE_H` logical px centred horizontally with its bottom `MARGIN_BOTTOM` px above the work area's bottom. Drive it with `PillState` (see its doc comment for the loop) and draw with `overlay::render` into a `tiny_skia::Pixmap` (premultiplied RGBA) at the screen's scale factor, animating at roughly display rate while visible. `None` if impossible. |
+| `spawn_key_source(keys)` | Deliver every global key press / release / autorepeat as `(hotkeys::Key, KeyAction)`; unknown keys as `Key::Other(code)`. Observe, never swallow. Return `Some(message)` for the user if it can't work (missing permission). The shared `hotkeys::spawn` does the matching. |
+
+### Threading
+
+`run_main_loop` gets the main thread. It must run `daemon` on another thread
+(the daemon builds its own tokio runtime there) and run the platform's UI
+event loop on the main thread until `daemon` returns, then return its result.
+All the handles above are called from tokio worker threads, so they must hand
+work to the UI thread without blocking. Linux has no main-thread
+requirement and just calls `daemon()`.
+
+## Status
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| Control channel + single instance | D-Bus `org.voicetype.Daemon` | ✅ named pipe (`ipc::local_socket`) | ✅ unix socket in `$TMPDIR` (`ipc::local_socket`) |
+| Main loop | not needed | stub (thread + join) | stub (thread + join) |
+| Hotkeys | evdev | TODO: `WH_KEYBOARD_LL` hook | TODO: listen-only `CGEventTap` (Input Monitoring permission) |
+| Text output | fcitx5 addon / `voicetype-im` over D-Bus, with preedit | TODO: `SendInput` + `KEYEVENTF_UNICODE`, no preedit | TODO: `CGEventKeyboardSetUnicodeString`, no preedit (Accessibility permission) |
+| Tray | ksni (StatusNotifierItem) | TODO: `tray-icon` | TODO: NSStatusItem via `tray-icon`, on the main thread |
+| Pill window | wlr-layer-shell | TODO: layered `WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE \| WS_EX_TOPMOST` window above the taskbar | TODO: non-activating `NSPanel`, `ignoresMouseEvents`, above the Dock |
+| Notifications | `org.freedesktop.Notifications` | TODO: toast | TODO: `UNUserNotificationCenter` |
+| Fonts for the pill | fontconfig (`fc-match`) | `%WINDIR%\Fonts` (Segoe UI, Yu Gothic / MS Gothic) | `/System/Library/Fonts` (SF, Helvetica, Hiragino) |
+
+Each stub is marked `// TODO(windows)` / `// TODO(macos)`. Keep each
+platform's code inside its own directory so both can be developed in
+parallel; platform-specific crates go in the matching
+`[target.'cfg(target_os = "...")'.dependencies]` section of
+`crates/voicetype/Cargo.toml`.

@@ -1,0 +1,6 @@
+// Windows resources for voicetype.exe / voicetype-settings.exe: icon + manifest.
+// Compiled by build.rs via the `embed-resource` crate (see packaging/README.md).
+// Paths are relative to this file.
+#define RT_MANIFEST 24
+1 ICON "../icons/voicetype.ico"
+1 RT_MANIFEST "voicetype.exe.manifest"

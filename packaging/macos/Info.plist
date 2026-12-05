@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Extra keys merged by cargo-packager into the generated VoiceType.app/Contents/Info.plist
+  (packager.toml -> [macos] info-plist-path). Keys that cargo-packager already writes
+  (CFBundleIdentifier, CFBundleExecutable, version, icon, LSMinimumSystemVersion) are not repeated.
+
+  Accessibility and Input Monitoring have NO Info.plist keys: macOS asks for them at runtime
+  (AXIsProcessTrustedWithOptions / IOHIDRequestAccess or CGRequestListenEventAccess) and the
+  user grants them in System Settings -> Privacy & Security. See packaging/README.md.
+-->
+<plist version="1.0">
+<dict>
+    <!-- Shown in the microphone permission prompt (TCC). Without it the app is killed on first capture. -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>VoiceType records your voice while you hold the shortcut or dictate, and sends it to the speech-recognition service you configured.</string>
+
+    <!-- Menu-bar (agent) app: no Dock icon, no app menu. The settings window still opens normally. -->
+    <key>LSUIElement</key>
+    <true/>
+
+    <key>CFBundleDisplayName</key>
+    <string>VoiceType</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright (c) VoiceType contributors. MIT License.</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <!-- Localizations offered by the UI; lets macOS pick ja / vi for system-provided strings. -->
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>ja</string>
+        <string>vi</string>
+    </array>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+</dict>
+</plist>

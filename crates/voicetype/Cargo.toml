@@ -4,24 +4,38 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+# Platform-independent core. Platform-specific dependencies live in the
+# target sections below; see src/platform/README.md for the split.
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
 cpal = "0.18.2"
 dirs = "7.0.0"
-eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "system_fonts", "clipboard", "accesskit"] }
-evdev = { version = "0.13.2", features = ["tokio"] }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "system_fonts", "clipboard", "accesskit"] }
 fontdue = "0.9.5"
 futures-util = "0.3.34"
-ksni = "0.3.8"
+# Daemon control channel on Windows (named pipe) and macOS (unix socket).
+# Also compiled on Linux so the transport is unit-tested there.
+interprocess = { version = "2.4.11", features = ["tokio"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "multipart", "http2"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 tiny-skia = "0.12.0"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["wayland", "x11"] }
+evdev = { version = "0.13.2", features = ["tokio"] }
+ksni = "0.3.8"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+# TODO(windows): add `windows` / `tray-icon` / toast crates here.
+[target.'cfg(target_os = "windows")'.dependencies]
+
+# TODO(macos): add `objc2*` / `tray-icon` / `core-graphics` crates here.
+[target.'cfg(target_os = "macos")'.dependencies]

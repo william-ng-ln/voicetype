@@ -1,0 +1,274 @@
+# Release: on a version tag (v1.2.3) build the per-OS artifacts and attach them to a
+# GitHub Release.
+#
+#   Linux   voicetype-<ver>-linux-x86_64.tar.gz     binaries + installer + fcitx5 addon sources
+#   Windows VoiceType_<ver>_x64-setup.exe (NSIS), VoiceType_<ver>_x64_en-US.msi (WiX),
+#           voicetype-<ver>-windows-x86_64-portable.zip
+#   macOS   VoiceType_<ver>_universal.dmg            universal (arm64 + x86_64) .app
+#
+# macOS signing/notarization is enabled only when the secrets exist:
+#   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD   -> Developer ID signing
+#   APPLE_ID, APPLE_APP_PASSWORD (app-specific password), APPLE_TEAM_ID -> notarization
+#   APPLE_SIGNING_IDENTITY (optional) overrides the default "Developer ID Application" match.
+# Without them the bundle is ad-hoc signed (users must right-click -> Open the first time).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.2.0"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PACKAGER_VERSION: "0.11.8"
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        shell: bash
+        env:
+          # Passed through env, never interpolated into the script (tag names are user input).
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          tag="$TAG"
+          version="${tag#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$ ]]; then
+            echo "::error::Tag '$tag' is not v<semver>"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux x86_64
+    needs: meta
+    # Oldest supported runner = oldest glibc we link against, so the binaries run on more distros.
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
+            libfontconfig1-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build
+        run: cargo build --release --locked --workspace
+      - name: Assemble tarball
+        run: |
+          name="voicetype-${VERSION}-linux-x86_64"
+          stage="$RUNNER_TEMP/$name"
+          mkdir -p "$stage/bin" "$stage/icons"
+          for b in voicetype voicetype-settings voicetype-im; do
+            install -m755 "target/release/$b" "$stage/bin/$b"
+          done
+          # Prebuilt-binary installer (the repo's ./install.sh compiles from source instead).
+          install -m755 packaging/linux/install.sh "$stage/install.sh"
+          # The addon is built on the user's machine against their fcitx5 version.
+          cp -r fcitx5-addon "$stage/fcitx5-addon"
+          rm -rf "$stage/fcitx5-addon/build"
+          cp packaging/icons/voicetype.svg "$stage/icons/"
+          for s in 32 48 64 128 256 512; do cp "packaging/icons/png/${s}x${s}.png" "$stage/icons/"; done
+          cp LICENSE README.md "$stage/"
+          [ -f README.vi.md ] && cp README.vi.md "$stage/"
+          mkdir -p dist
+          tar -C "$RUNNER_TEMP" -czf "dist/$name.tar.gz" "$name"
+          tar -tzf "dist/$name.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    needs: meta
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked --version $env:CARGO_PACKAGER_VERSION
+      - name: Build
+        # voicetype-im is Linux-only, so build just the shipped binaries.
+        run: cargo build --release --locked -p voicetype --bin voicetype --bin voicetype-settings
+      - name: Set version in packager config
+        run: |
+          (Get-Content packaging/packager.toml) -replace '^version = ".*"$', "version = `"$env:VERSION`"" |
+            Set-Content packaging/packager.toml
+          Select-String -Path packaging/packager.toml -Pattern '^version'
+      - name: Build installers (NSIS + MSI)
+        # cargo-packager downloads NSIS and WiX itself.
+        run: cargo packager --config packaging/packager.toml --formats nsis,wix
+      - name: Portable zip
+        run: |
+          $name = "voicetype-$env:VERSION-windows-x86_64-portable"
+          $stage = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/voicetype.exe, target/release/voicetype-settings.exe, LICENSE, README.md -Destination $stage
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path $stage -DestinationPath "dist/$name.zip"
+      - name: Collect installers
+        run: |
+          Get-ChildItem -Recurse target/packager -Include *.exe, *.msi | ForEach-Object {
+            Copy-Item $_.FullName dist/
+          }
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal
+    needs: meta
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
+      - name: Build (arm64 + x86_64)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$t" -p voicetype --bin voicetype --bin voicetype-settings
+          done
+      - name: Make universal binaries
+        run: |
+          out=target/universal-apple-darwin/release
+          mkdir -p "$out"
+          for b in voicetype voicetype-settings; do
+            lipo -create -output "$out/$b" \
+              "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
+            lipo -info "$out/$b"
+          done
+
+      - name: Configure signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        # Secrets are exported to later steps only when present: cargo-packager treats a set
+        # (even empty) APPLE_* variable as a request to sign/notarize.
+        run: |
+          cfg=packaging/packager.toml
+          sed -i '' -E "s/^version = \".*\"$/version = \"$VERSION\"/" "$cfg"
+          sed -i '' -E 's#^binaries-dir = ".*"$#binaries-dir = "../target/universal-apple-darwin/release"#' "$cfg"
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ]; then
+            identity="${APPLE_SIGNING_IDENTITY:-Developer ID Application}"
+            echo "Signing with Developer ID ($identity)"
+            sed -i '' -E "s/^signing-identity = \".*\"$/signing-identity = \"$identity\"/" "$cfg"
+            # Multi-line safe form: the base64 certificate may contain line breaks.
+            {
+              echo "APPLE_CERTIFICATE<<__VT_EOF__"; echo "$APPLE_CERTIFICATE"; echo "__VT_EOF__"
+              echo "APPLE_CERTIFICATE_PASSWORD<<__VT_EOF__"; echo "$APPLE_CERTIFICATE_PASSWORD"; echo "__VT_EOF__"
+            } >> "$GITHUB_ENV"
+            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+              echo "Notarization enabled"
+              {
+                echo "APPLE_ID=$APPLE_ID"
+                echo "APPLE_PASSWORD=$APPLE_APP_PASSWORD"
+                echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+              } >> "$GITHUB_ENV"
+            else
+              echo "::warning::APPLE_ID/APPLE_APP_PASSWORD/APPLE_TEAM_ID not set: signed but NOT notarized"
+            fi
+          else
+            echo "::warning::No Apple certificate secrets: producing an ad-hoc signed bundle"
+          fi
+          grep -E '^(version|binaries-dir|signing-identity)' "$cfg"
+
+      - name: Build .app and .dmg
+        run: cargo packager --config packaging/packager.toml --formats app,dmg
+      - name: Verify bundle
+        run: |
+          app=$(find target/packager -maxdepth 2 -name '*.app' -type d | head -n1)
+          echo "App: $app"
+          /usr/libexec/PlistBuddy -c 'Print :LSUIElement' -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements - "$app"
+          for bin in "$app"/Contents/MacOS/*; do lipo -info "$bin"; done
+      - name: Collect DMG
+        run: |
+          mkdir -p dist
+          for f in $(find target/packager -name '*.dmg'); do
+            # cargo-packager names the dmg after the host arch; the binaries are universal.
+            cp "$f" "dist/VoiceType_${VERSION}_universal.dmg"
+          done
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * | tee SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: VoiceType ${{ needs.meta.outputs.version }}
+          generate_release_notes: true
+          # Tags with a pre-release suffix (v0.2.0-rc.1) become pre-releases.
+          prerelease: ${{ contains(needs.meta.outputs.version, '-') }}
+          files: dist/*
+          fail_on_unmatched_files: true

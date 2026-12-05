@@ -1,19 +1,20 @@
-//! The daemon's state machine: turns hotkey/tray/D-Bus events into
-//! recording, transcription and text output.
+//! The daemon's state machine: turns hotkey/tray/control-channel events
+//! into recording, transcription and text output. Platform-independent: it
+//! reaches the OS only through [`crate::platform`].
 
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
-use zbus::Connection;
 
 use crate::audio::{Level, Recorder, SAMPLE_RATE};
 use crate::config::{Config, Hotkeys, Language};
-use crate::desktop::{notify, Tray, TrayState};
-use crate::output::{needs_space, Output};
-use crate::overlay::{Overlay, PillMode};
-use crate::stt::{self, RtEvent};
 use crate::llm;
+use crate::overlay::{Overlay, PillMode};
+use crate::platform::{Notifier, Notify, Sink, TextSink};
+use crate::stt::{self, RtEvent};
+use crate::text::needs_space;
+use crate::tray::{StatusUi, TrayModel, TrayState};
 
 /// Recordings shorter than this are treated as accidental key presses.
 const MIN_HOLD_SAMPLES: usize = SAMPLE_RATE as usize * 3 / 10;
@@ -36,12 +37,18 @@ pub enum AppEvent {
     DictationEnded,
     /// A non-fatal problem to show in the tray (hotkeys unavailable, ...).
     Warning(Option<String>),
+    /// Result of probing the text output, for the tray tooltip.
+    OutputStatus(String),
 }
 
 enum Mode {
     Idle,
-    Holding { collector: JoinHandle<Vec<i16>> },
-    Dictating { started: Instant },
+    Holding {
+        collector: JoinHandle<Vec<i16>>,
+    },
+    Dictating {
+        started: Instant,
+    },
     /// Recording stopped; waiting for the last realtime transcript.
     StoppingDictation,
 }
@@ -50,8 +57,8 @@ enum Mode {
 #[derive(Clone)]
 struct Ctx {
     http: reqwest::Client,
-    output: Arc<Output>,
-    conn: Connection,
+    output: Arc<Sink>,
+    notifier: Notifier,
     tx: mpsc::UnboundedSender<AppEvent>,
     /// The status pill, when enabled and supported by the compositor.
     overlay: Option<Overlay>,
@@ -60,7 +67,20 @@ struct Ctx {
 impl Ctx {
     async fn error(&self, summary: &str, body: &str) {
         tracing::warn!("{summary}: {body}");
-        notify(&self.conn, summary, body, 0, 6000).await;
+        self.notifier.notify(summary, body, 0, 6000).await;
+    }
+
+    /// Shows uncommitted text in the focused field, if the platform can.
+    async fn set_preedit(&self, text: &str) {
+        if self.output.supports_preedit() {
+            self.output.set_preedit(text).await;
+        }
+    }
+
+    async fn clear_preedit(&self) {
+        if self.output.supports_preedit() {
+            self.output.clear_preedit().await;
+        }
     }
 }
 
@@ -69,7 +89,8 @@ pub struct App {
     hotkeys_tx: watch::Sender<Hotkeys>,
     ctx: Ctx,
     recorder: Recorder,
-    tray: Option<ksni::Handle<Tray>>,
+    tray: Option<StatusUi>,
+    output_status: String,
     mode: Mode,
     /// Serializes hold-to-speak jobs so their text lands in order.
     job_lock: Arc<AsyncMutex<()>>,
@@ -80,16 +101,18 @@ pub struct App {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: Config,
         hotkeys_tx: watch::Sender<Hotkeys>,
-        conn: Connection,
-        tray: Option<ksni::Handle<Tray>>,
+        output: Sink,
+        notifier: Notifier,
+        tray: Option<StatusUi>,
         tx: mpsc::UnboundedSender<AppEvent>,
         level: Level,
         overlay: Option<Overlay>,
     ) -> App {
-        let output = Arc::new(Output::new(conn.clone(), cfg.output.backend));
+        let output = Arc::new(output);
         let http = reqwest::Client::builder()
             .user_agent(concat!("voicetype/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -97,9 +120,16 @@ impl App {
         App {
             cfg,
             hotkeys_tx,
-            ctx: Ctx { http, output, conn, tx, overlay },
+            ctx: Ctx {
+                http,
+                output,
+                notifier,
+                tx,
+                overlay,
+            },
             recorder: Recorder::new(level),
             tray,
+            output_status: String::new(),
             mode: Mode::Idle,
             job_lock: Arc::default(),
             jobs_in_flight: 0,
@@ -111,7 +141,7 @@ impl App {
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<AppEvent>) {
         self.refresh_output_status();
-        self.update_tray().await;
+        self.update_tray();
         while let Some(ev) = rx.recv().await {
             tracing::debug!("event {ev:?}");
             match ev {
@@ -132,13 +162,14 @@ impl App {
                     }
                 }
                 AppEvent::Warning(w) => self.warning = w,
+                AppEvent::OutputStatus(s) => self.output_status = s,
                 AppEvent::Quit => {
                     self.recorder.stop();
-                    self.ctx.output.clear_preedit().await;
+                    self.ctx.clear_preedit().await;
                     break;
                 }
             }
-            self.update_tray().await;
+            self.update_tray();
         }
     }
 
@@ -152,7 +183,7 @@ impl App {
         }
     }
 
-    async fn update_tray(&self) {
+    fn update_tray(&self) {
         if let Some(overlay) = &self.ctx.overlay {
             let mode = match self.tray_state() {
                 _ if !self.cfg.overlay.enabled => PillMode::Hidden,
@@ -163,24 +194,29 @@ impl App {
             };
             overlay.set_mode(mode, self.cfg.language);
         }
-        let Some(tray) = &self.tray else { return };
-        let (state, language, llm_enabled, warning) =
-            (self.tray_state(), self.cfg.language, self.cfg.llm.enabled, self.warning.clone());
-        tray.update(move |t| {
-            t.state = state;
-            t.language = language;
-            t.llm_enabled = llm_enabled;
-            t.warning = warning;
-        })
-        .await;
+        if let Some(tray) = &self.tray {
+            tray.set(self.tray_model());
+        }
     }
 
-    /// Probes the output backends in the background and shows the result in the tray.
+    pub fn tray_model(&self) -> TrayModel {
+        TrayModel {
+            state: self.tray_state(),
+            language: self.cfg.language,
+            llm_enabled: self.cfg.llm.enabled,
+            output_status: self.output_status.clone(),
+            warning: self.warning.clone(),
+        }
+    }
+
+    /// Probes the text output in the background and shows the result in the tray.
     fn refresh_output_status(&self) {
-        let (Some(tray), output) = (self.tray.clone(), self.ctx.output.clone()) else { return };
+        if self.tray.is_none() {
+            return;
+        }
+        let (output, tx) = (self.ctx.output.clone(), self.ctx.tx.clone());
         tokio::spawn(async move {
-            let status = output.status().await;
-            tray.update(move |t| t.output_status = status).await;
+            let _ = tx.send(AppEvent::OutputStatus(output.status().await));
         });
     }
 
@@ -193,12 +229,19 @@ impl App {
             return;
         }
         if self.missing_key() {
-            self.ctx.error("Thiếu API key", "Chưa nhập ElevenLabs API key. Mở Cài đặt từ khay hệ thống.").await;
+            self.ctx
+                .error(
+                    "Thiếu API key",
+                    "Chưa nhập ElevenLabs API key. Mở Cài đặt từ khay hệ thống.",
+                )
+                .await;
             return;
         }
         let (sink, mut chunks) = mpsc::unbounded_channel::<Vec<i16>>();
         if let Err(e) = self.recorder.start(&self.cfg.audio.device, sink).await {
-            self.ctx.error("Không mở được micro", &format!("{e:#}")).await;
+            self.ctx
+                .error("Không mở được micro", &format!("{e:#}"))
+                .await;
             return;
         }
         let collector = tokio::spawn(async move {
@@ -209,15 +252,15 @@ impl App {
             pcm
         });
         self.mode = Mode::Holding { collector };
-        let output = self.ctx.output.clone();
-        tokio::spawn(async move { output.set_preedit("🎤").await });
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move { ctx.set_preedit("🎤").await });
     }
 
     async fn hold_cancel(&mut self) {
         if let Mode::Holding { collector } = std::mem::replace(&mut self.mode, Mode::Idle) {
             self.recorder.stop();
             collector.abort();
-            self.ctx.output.clear_preedit().await;
+            self.ctx.clear_preedit().await;
         }
     }
 
@@ -229,17 +272,18 @@ impl App {
         let pcm = collector.await.unwrap_or_default();
         if pcm.len() < MIN_HOLD_SAMPLES {
             tracing::info!("hold too short ({} samples), ignored", pcm.len());
-            self.ctx.output.clear_preedit().await;
+            self.ctx.clear_preedit().await;
             return;
         }
         self.jobs_in_flight += 1;
         let (ctx, cfg, lock) = (self.ctx.clone(), self.cfg.clone(), self.job_lock.clone());
         tokio::spawn(async move {
             let _guard = lock.lock().await;
-            ctx.output.set_preedit("⏳").await;
+            ctx.set_preedit("⏳").await;
             if let Err(e) = transcribe_and_commit(&ctx, &cfg, &pcm).await {
-                ctx.output.clear_preedit().await;
-                ctx.error("Lỗi nhận dạng giọng nói", &format!("{e:#}")).await;
+                ctx.clear_preedit().await;
+                ctx.error("Lỗi nhận dạng giọng nói", &format!("{e:#}"))
+                    .await;
             }
             let _ = ctx.tx.send(AppEvent::JobDone);
         });
@@ -249,7 +293,10 @@ impl App {
         match self.mode {
             Mode::Idle => self.start_dictation().await,
             Mode::Dictating { started } => {
-                tracing::info!("dictation stopped after {:.1}s", started.elapsed().as_secs_f32());
+                tracing::info!(
+                    "dictation stopped after {:.1}s",
+                    started.elapsed().as_secs_f32()
+                );
                 self.recorder.stop();
                 self.mode = Mode::StoppingDictation;
             }
@@ -259,15 +306,24 @@ impl App {
 
     async fn start_dictation(&mut self) {
         if self.missing_key() {
-            self.ctx.error("Thiếu API key", "Chưa nhập ElevenLabs API key. Mở Cài đặt từ khay hệ thống.").await;
+            self.ctx
+                .error(
+                    "Thiếu API key",
+                    "Chưa nhập ElevenLabs API key. Mở Cài đặt từ khay hệ thống.",
+                )
+                .await;
             return;
         }
         let (audio_tx, audio_rx) = mpsc::unbounded_channel();
         if let Err(e) = self.recorder.start(&self.cfg.audio.device, audio_tx).await {
-            self.ctx.error("Không mở được micro", &format!("{e:#}")).await;
+            self.ctx
+                .error("Không mở được micro", &format!("{e:#}"))
+                .await;
             return;
         }
-        self.mode = Mode::Dictating { started: Instant::now() };
+        self.mode = Mode::Dictating {
+            started: Instant::now(),
+        };
 
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let el = self.cfg.elevenlabs.clone();
@@ -299,14 +355,16 @@ impl App {
         } else {
             ""
         };
-        self.lang_notification = notify(
-            &self.ctx.conn,
-            &format!("Ngôn ngữ: {}", lang.label()),
-            body,
-            self.lang_notification,
-            1500,
-        )
-        .await;
+        self.lang_notification = self
+            .ctx
+            .notifier
+            .notify(
+                &format!("Ngôn ngữ: {}", lang.label()),
+                body,
+                self.lang_notification,
+                1500,
+            )
+            .await;
     }
 
     async fn toggle_llm(&mut self) {
@@ -328,7 +386,7 @@ impl App {
     async fn reload(&mut self) {
         match Config::load() {
             Ok(cfg) => {
-                self.ctx.output.set_backend(cfg.output.backend);
+                self.ctx.output.reconfigure(&cfg);
                 self.hotkeys_tx.send_if_modified(|h| {
                     let changed = *h != cfg.hotkeys;
                     *h = cfg.hotkeys.clone();
@@ -343,19 +401,23 @@ impl App {
     }
 
     async fn open_settings(&mut self) {
-        if let Some(child) = &mut self.settings_child {
-            if matches!(child.try_wait(), Ok(None)) {
-                return; // already open
-            }
+        if let Some(child) = &mut self.settings_child
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return; // already open
         }
         let exe = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|d| d.join("voicetype-settings")))
+            .and_then(|p| p.parent().map(|d| d.join(settings_exe())))
             .filter(|p| p.exists())
-            .unwrap_or_else(|| "voicetype-settings".into());
+            .unwrap_or_else(|| settings_exe().into());
         match std::process::Command::new(&exe).spawn() {
             Ok(child) => self.settings_child = Some(child),
-            Err(e) => self.ctx.error("Không mở được Cài đặt", &format!("{}: {e}", exe.display())).await,
+            Err(e) => {
+                self.ctx
+                    .error("Không mở được Cài đặt", &format!("{}: {e}", exe.display()))
+                    .await
+            }
         }
         self.refresh_output_status();
     }
@@ -364,9 +426,13 @@ impl App {
 async fn transcribe_and_commit(ctx: &Ctx, cfg: &Config, pcm: &[i16]) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let raw = stt::transcribe(&ctx.http, &cfg.elevenlabs, cfg.language, pcm).await?;
-    tracing::info!("transcribed {:.1}s audio in {:?}", pcm.len() as f32 / SAMPLE_RATE as f32, t0.elapsed());
+    tracing::info!(
+        "transcribed {:.1}s audio in {:?}",
+        pcm.len() as f32 / SAMPLE_RATE as f32,
+        t0.elapsed()
+    );
     if raw.is_empty() {
-        ctx.output.clear_preedit().await;
+        ctx.clear_preedit().await;
         return Ok(());
     }
     let text = maybe_refine(ctx, cfg, &raw).await;
@@ -399,7 +465,8 @@ async fn consume_realtime(ctx: &Ctx, cfg: &Config, mut events: mpsc::UnboundedRe
                     if let Some(o) = &ctx.overlay {
                         o.set_text(t.trim());
                     }
-                    ctx.output.set_preedit(t.trim()).await;
+                    // Without preedit support the pill is the only live view.
+                    ctx.set_preedit(t.trim()).await;
                 }
             }
             RtEvent::Committed(t) => {
@@ -416,11 +483,18 @@ async fn consume_realtime(ctx: &Ctx, cfg: &Config, mut events: mpsc::UnboundedRe
                 }
                 match ctx.output.commit(&text).await {
                     Ok(()) => last_char = text.chars().last(),
-                    Err(e) => ctx.error("Không chèn được chữ", &format!("{e:#}\n\n{text}")).await,
+                    Err(e) => {
+                        ctx.error("Không chèn được chữ", &format!("{e:#}\n\n{text}"))
+                            .await
+                    }
                 }
             }
             RtEvent::Error(e) => ctx.error("Lỗi đọc chính tả", &e).await,
         }
     }
-    ctx.output.clear_preedit().await;
+    ctx.clear_preedit().await;
+}
+
+fn settings_exe() -> String {
+    format!("voicetype-settings{}", std::env::consts::EXE_SUFFIX)
 }

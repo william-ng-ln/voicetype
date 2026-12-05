@@ -1,0 +1,67 @@
+# cargo-packager configuration for the Windows installers and the macOS app bundle / DMG.
+# https://github.com/crabnebula-dev/cargo-packager
+#
+# Kept here instead of [package.metadata.packager] in Cargo.toml so packaging changes don't
+# touch the crates. Relative paths are resolved from THIS directory (cargo-packager chdirs to
+# the config file's folder). Typical use, from the repository root, after a release build:
+#
+#   cargo packager --config packaging/packager.toml --formats nsis,wix   # Windows
+#   cargo packager --config packaging/packager.toml --formats app,dmg    # macOS
+#
+# The release workflow rewrites `version` from the git tag, and on macOS `binaries-dir`
+# (universal binaries) and `signing-identity` (real certificate) before running it.
+# Linux is packaged as a plain tarball by the release workflow, not by cargo-packager.
+
+name = "voicetype"
+product-name = "VoiceType"
+version = "0.1.0"
+identifier = "io.github.william-ng-ln.voicetype"
+description = "Voice typing into any app (ElevenLabs Scribe, optional LLM correction)"
+homepage = "https://github.com/william-ng-ln/voicetype"
+authors = ["VoiceType contributors"]
+publisher = "VoiceType"
+copyright = "Copyright (c) VoiceType contributors"
+license-file = "../LICENSE"
+category = "Productivity"
+
+# Prebuilt binaries; nothing is compiled by cargo-packager itself.
+binaries-dir = "../target/release"
+out-dir = "../target/packager"
+# Names WITHOUT .exe; cargo-packager adds it on Windows. voicetype-im is Linux-only.
+binaries = [
+  { path = "voicetype", main = true },
+  { path = "voicetype-settings" },
+]
+
+icons = [
+  "icons/png/32x32.png",
+  "icons/png/128x128.png",
+  "icons/png/256x256.png",
+  "icons/png/512x512.png",
+  "icons/voicetype.ico",
+  "icons/voicetype.icns",
+]
+
+[macos]
+minimum-system-version = "11.0"
+# Merged into the generated Info.plist: microphone prompt text, LSUIElement (menu-bar app).
+info-plist-path = "macos/Info.plist"
+entitlements = "macos/entitlements.plist"
+# "-" = ad-hoc signature (runs locally, Gatekeeper will warn on other Macs).
+# CI replaces this with a Developer ID identity when the APPLE_* secrets are configured;
+# notarization then runs automatically if APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID are set.
+signing-identity = "-"
+
+[dmg]
+window-size = { width = 540, height = 380 }
+app-position = { x = 140, y = 180 }
+application-folder-position = { x = 400, y = 180 }
+
+[windows]
+# Code signing (optional): set certificate-thumbprint / sign-command here or in CI.
+allow-downgrades = true
+
+[nsis]
+# Per-user install into %LOCALAPPDATA%: no admin rights, matches the tray-app nature.
+installer-mode = "currentUser"
+installer-icon = "icons/voicetype.ico"

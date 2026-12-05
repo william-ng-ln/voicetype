@@ -1,16 +1,16 @@
 //! ElevenLabs speech-to-text: batch REST (hold-to-speak) and realtime
 //! WebSocket (dictation).
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
 use crate::audio::SAMPLE_RATE;
-use crate::config::{is_scribe_v3, CommitStrategy, ElevenLabs, Language};
+use crate::config::{CommitStrategy, ElevenLabs, Language, is_scribe_v3};
 
 fn require_key(cfg: &ElevenLabs) -> Result<&str> {
     let key = cfg.api_key.trim();
@@ -130,7 +130,10 @@ fn realtime_keyterms(terms: &[String]) -> Vec<String> {
     for t in terms.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
         let len = t.chars().count();
         if out.len() == 100 || total + len > 1000 {
-            tracing::warn!("realtime keyterms truncated to {} terms (limit 100 terms / 1000 chars)", out.len());
+            tracing::warn!(
+                "realtime keyterms truncated to {} terms (limit 100 terms / 1000 chars)",
+                out.len()
+            );
             break;
         }
         total += len;
@@ -144,7 +147,9 @@ fn encode_query(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -171,7 +176,10 @@ fn realtime_url(cfg: &ElevenLabs, lang: Language) -> String {
         ("audio_format", format!("pcm_{SAMPLE_RATE}")),
         ("commit_strategy", strategy.into()),
         // Accepted range is 0.192–3.0 s.
-        ("vad_silence_threshold_secs", cfg.vad_silence_secs.clamp(0.2, 3.0).to_string()),
+        (
+            "vad_silence_threshold_secs",
+            cfg.vad_silence_secs.clamp(0.2, 3.0).to_string(),
+        ),
     ];
     match lang.code() {
         Some(code) => {
@@ -189,7 +197,10 @@ fn realtime_url(cfg: &ElevenLabs, lang: Language) -> String {
     for term in realtime_keyterms(&cfg.keyterms) {
         params.push(("keyterms", term));
     }
-    let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", encode_query(v))).collect();
+    let query: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", encode_query(v)))
+        .collect();
     format!("{ws_base}/v1/speech-to-text/realtime?{}", query.join("&"))
 }
 
@@ -215,11 +226,16 @@ pub async fn realtime(
 ) -> Result<()> {
     let key = require_key(cfg)?;
     let mut request = realtime_url(cfg, lang).into_client_request()?;
-    request.headers_mut().insert("xi-api-key", HeaderValue::from_str(key)?);
-    let (ws, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(request))
-        .await
-        .map_err(|_| anyhow!("kết nối ElevenLabs realtime quá thời gian"))?
-        .context("kết nối ElevenLabs realtime")?;
+    request
+        .headers_mut()
+        .insert("xi-api-key", HeaderValue::from_str(key)?);
+    let (ws, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| anyhow!("kết nối ElevenLabs realtime quá thời gian"))?
+    .context("kết nối ElevenLabs realtime")?;
     let (mut sink, mut stream) = ws.split();
 
     // ~100 ms per message.
@@ -254,7 +270,11 @@ pub async fn realtime(
         buf.resize(CHUNK / 10, 0); // 10 ms of silence to carry the commit flag
     }
     sink.send(audio_message(&buf, true)).await?;
-    let wait = if pending_partial.trim().is_empty() { 1500 } else { 5000 };
+    let wait = if pending_partial.trim().is_empty() {
+        1500
+    } else {
+        5000
+    };
     let deadline = tokio::time::Instant::now() + Duration::from_millis(wait);
     loop {
         match tokio::time::timeout_at(deadline, stream.next()).await {
@@ -290,10 +310,14 @@ fn handle(
     let text = match msg {
         Message::Text(t) => t,
         Message::Close(frame) => {
-            if let Some(f) = frame {
-                if f.code != tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal {
-                    let _ = events.send(RtEvent::Error(format!("ElevenLabs đóng kết nối: {} {}", f.code, f.reason)));
-                }
+            if let Some(f) = frame
+                && f.code
+                    != tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal
+            {
+                let _ = events.send(RtEvent::Error(format!(
+                    "ElevenLabs đóng kết nối: {} {}",
+                    f.code, f.reason
+                )));
             }
             return Ok(Flow::Closed);
         }
@@ -302,7 +326,10 @@ fn handle(
     let parsed: ServerMessage = match serde_json::from_str(text.as_str()) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!("unparsed realtime message ({e}): {}", truncate(text.as_str(), 200));
+            tracing::warn!(
+                "unparsed realtime message ({e}): {}",
+                truncate(text.as_str(), 200)
+            );
             return Ok(Flow::Continue);
         }
     };
@@ -323,13 +350,19 @@ fn handle(
             tracing::debug!("realtime: insufficient audio activity")
         }
         "commit_throttled" => tracing::debug!("realtime: commit throttled"),
-        "keyterms_update_rejected" => tracing::warn!("realtime keyterms rejected: {}", text.as_str()),
+        "keyterms_update_rejected" => {
+            tracing::warn!("realtime keyterms rejected: {}", text.as_str())
+        }
         other if parsed.error.is_some() || other.ends_with("error") => {
             let detail = parsed.error.unwrap_or_default();
             let _ = events.send(RtEvent::Error(format!("ElevenLabs {other}: {detail}")));
             if matches!(
                 other,
-                "auth_error" | "quota_exceeded" | "unaccepted_terms" | "session_time_limit_exceeded" | "resource_exhausted"
+                "auth_error"
+                    | "quota_exceeded"
+                    | "unaccepted_terms"
+                    | "session_time_limit_exceeded"
+                    | "resource_exhausted"
             ) {
                 return Ok(Flow::Closed);
             }

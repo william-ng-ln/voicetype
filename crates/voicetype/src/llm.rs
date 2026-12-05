@@ -1,7 +1,7 @@
 //! Optional LLM post-correction of transcripts (OpenAI-compatible or Anthropic).
 
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 use crate::config::{Language, Llm, LlmProvider};
@@ -25,7 +25,12 @@ fn user_message(text: &str) -> String {
 }
 
 /// Returns the corrected transcript.
-pub async fn refine(http: &reqwest::Client, cfg: &Llm, lang: Language, text: &str) -> Result<String> {
+pub async fn refine(
+    http: &reqwest::Client,
+    cfg: &Llm,
+    lang: Language,
+    text: &str,
+) -> Result<String> {
     if cfg.api_key.trim().is_empty() {
         bail!("Chưa nhập API key cho LLM");
     }
@@ -61,7 +66,13 @@ async fn post(req: reqwest::RequestBuilder, timeout: Duration) -> Result<Value> 
     serde_json::from_str(&body).context("phản hồi LLM không phải JSON")
 }
 
-async fn openai(http: &reqwest::Client, cfg: &Llm, lang: Language, text: &str, timeout: Duration) -> Result<String> {
+async fn openai(
+    http: &reqwest::Client,
+    cfg: &Llm,
+    lang: Language,
+    text: &str,
+    timeout: Duration,
+) -> Result<String> {
     let url = format!("{}/chat/completions", cfg.effective_base_url());
     let body = json!({
         "model": cfg.effective_model(),
@@ -86,7 +97,13 @@ fn anthropic_url(base: &str) -> String {
     }
 }
 
-async fn anthropic(http: &reqwest::Client, cfg: &Llm, lang: Language, text: &str, timeout: Duration) -> Result<String> {
+async fn anthropic(
+    http: &reqwest::Client,
+    cfg: &Llm,
+    lang: Language,
+    text: &str,
+    timeout: Duration,
+) -> Result<String> {
     let url = anthropic_url(cfg.effective_base_url());
     let model = cfg.effective_model();
     let mut body = json!({
@@ -125,7 +142,10 @@ mod tests {
 
     #[test]
     fn sanitize_rejects_runaway_output() {
-        assert_eq!(sanitize("xin chao", "<transcript>Xin chào.</transcript>"), "Xin chào.");
+        assert_eq!(
+            sanitize("xin chao", "<transcript>Xin chào.</transcript>"),
+            "Xin chào."
+        );
         let long = "a".repeat(500);
         assert_eq!(sanitize("hi", &long), "hi");
         assert_eq!(sanitize("hi", "  "), "hi");
@@ -133,7 +153,13 @@ mod tests {
 
     #[test]
     fn anthropic_url_handles_v1_suffix() {
-        assert_eq!(anthropic_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/messages");
-        assert_eq!(anthropic_url("https://gw.example/anthropic/v1"), "https://gw.example/anthropic/v1/messages");
+        assert_eq!(
+            anthropic_url("https://api.anthropic.com"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            anthropic_url("https://gw.example/anthropic/v1"),
+            "https://gw.example/anthropic/v1/messages"
+        );
     }
 }

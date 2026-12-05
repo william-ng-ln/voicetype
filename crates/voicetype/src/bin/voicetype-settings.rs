@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 
 use voicetype::audio::list_input_devices;
 use voicetype::config::{
-    config_path, is_scribe_v3, CommitStrategy, Config, Language, LlmProvider, OutputBackend, BATCH_MODELS,
-    DEFAULT_LLM_PROMPT, REALTIME_MODELS,
+    BATCH_MODELS, CommitStrategy, Config, DEFAULT_LLM_PROMPT, Language, LlmProvider, OutputBackend,
+    REALTIME_MODELS, config_path, is_scribe_v3,
 };
-use voicetype::desktop::{DAEMON_NAME, DAEMON_PATH};
 use voicetype::hotkeys::Combo;
+use voicetype::ipc::Command;
+use voicetype::platform;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -20,7 +21,11 @@ fn main() -> eframe::Result {
             .with_inner_size([620.0, 760.0]),
         ..Default::default()
     };
-    eframe::run_native("VoiceType – Cài đặt", options, Box::new(|_cc| Ok(Box::new(Settings::new()))))
+    eframe::run_native(
+        "VoiceType – Cài đặt",
+        options,
+        Box::new(|_cc| Ok(Box::new(Settings::new()))),
+    )
 }
 
 /// Result of a background check, shown next to its button.
@@ -66,10 +71,14 @@ impl Settings {
 
     fn hotkey_errors(&self) -> Vec<String> {
         let h = &self.cfg.hotkeys;
-        [("Giữ để nói", &h.hold_to_speak), ("Đọc chính tả", &h.dictation), ("Đổi ngôn ngữ", &h.change_language)]
-            .iter()
-            .filter_map(|(name, s)| Combo::parse(s).err().map(|e| format!("{name}: {e}")))
-            .collect()
+        [
+            ("Giữ để nói", &h.hold_to_speak),
+            ("Đọc chính tả", &h.dictation),
+            ("Đổi ngôn ngữ", &h.change_language),
+        ]
+        .iter()
+        .filter_map(|(name, s)| Combo::parse(s).err().map(|e| format!("{name}: {e}")))
+        .collect()
     }
 
     fn save(&mut self) {
@@ -78,12 +87,7 @@ impl Settings {
             return;
         }
         self.saved = self.cfg.clone();
-        let reloaded = self.rt.block_on(async {
-            let conn = zbus::Connection::session().await?;
-            conn.call_method(Some(DAEMON_NAME), DAEMON_PATH, Some("org.voicetype.Daemon1"), "Reload", &())
-                .await?;
-            Ok::<_, zbus::Error>(())
-        });
+        let reloaded = self.rt.block_on(platform::send_command(Command::Reload));
         self.status = Some(match reloaded {
             Ok(()) => Ok("Đã lưu và áp dụng.".into()),
             Err(_) => Ok("Đã lưu. (Daemon chưa chạy: cấu hình sẽ áp dụng khi khởi động.)".into()),
@@ -98,10 +102,11 @@ impl Settings {
         self.rt.spawn(async move {
             // One second of silence: checks the key, the model and connectivity.
             let silence = vec![0i16; 16_000];
-            let res = voicetype::stt::transcribe(&reqwest::Client::new(), &el, Language::Auto, &silence)
-                .await
-                .map(|_| "OK – ElevenLabs hoạt động.".to_string())
-                .map_err(|e| format!("{e:#}"));
+            let res =
+                voicetype::stt::transcribe(&reqwest::Client::new(), &el, Language::Auto, &silence)
+                    .await
+                    .map(|_| "OK – ElevenLabs hoạt động.".to_string())
+                    .map_err(|e| format!("{e:#}"));
             *slot.lock().unwrap() = Some(res);
             ctx.request_repaint();
         });
@@ -143,19 +148,30 @@ fn show_result(ui: &mut egui::Ui, r: &Option<Result<String, String>>) {
 
 fn secret(ui: &mut egui::Ui, value: &mut String, show: &mut bool) {
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(value).password(!*show).desired_width(380.0));
+        ui.add(
+            egui::TextEdit::singleline(value)
+                .password(!*show)
+                .desired_width(380.0),
+        );
         ui.checkbox(show, "Hiện");
     });
 }
 
 /// Known models plus whatever custom value the config file holds.
 fn model_combo(ui: &mut egui::Ui, id: &str, value: &mut String, known: &[&str]) {
-    egui::ComboBox::from_id_salt(id).selected_text(value.as_str()).width(220.0).show_ui(ui, |ui| {
-        for m in known {
-            let label = if *m == known[0] { format!("{m} (mới nhất)") } else { m.to_string() };
-            ui.selectable_value(value, m.to_string(), label);
-        }
-    });
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(value.as_str())
+        .width(220.0)
+        .show_ui(ui, |ui| {
+            for m in known {
+                let label = if *m == known[0] {
+                    format!("{m} (mới nhất)")
+                } else {
+                    m.to_string()
+                };
+                ui.selectable_value(value, m.to_string(), label);
+            }
+        });
 }
 
 fn grid_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -172,10 +188,16 @@ impl eframe::App for Settings {
             ui.horizontal(|ui| {
                 let errors = self.hotkey_errors();
                 let dirty = self.cfg != self.saved;
-                if ui.add_enabled(errors.is_empty() && dirty, egui::Button::new("💾 Lưu")).clicked() {
+                if ui
+                    .add_enabled(errors.is_empty() && dirty, egui::Button::new("💾 Lưu"))
+                    .clicked()
+                {
                     self.save();
                 }
-                if ui.add_enabled(dirty, egui::Button::new("Hoàn tác")).clicked() {
+                if ui
+                    .add_enabled(dirty, egui::Button::new("Hoàn tác"))
+                    .clicked()
+                {
                     self.cfg = self.saved.clone();
                     self.keyterms_text = self.cfg.elevenlabs.keyterms.join("\n");
                     self.secondary_text = self.cfg.elevenlabs.secondary_languages.join(", ");
@@ -384,16 +406,19 @@ impl eframe::App for Settings {
                     }
                 });
 
-                ui.separator();
-                ui.heading("Cách chèn chữ");
-                for b in OutputBackend::ALL {
-                    ui.radio_value(&mut self.cfg.output.backend, b, b.label());
+                // fcitx5 addon / Wayland input method: Linux only.
+                if platform::HAS_OUTPUT_BACKENDS {
+                    ui.separator();
+                    ui.heading("Cách chèn chữ");
+                    for b in OutputBackend::ALL {
+                        ui.radio_value(&mut self.cfg.output.backend, b, b.label());
+                    }
+                    ui.weak(
+                        "fcitx5 addon: cài addon VoiceType cho fcitx5 (khuyên dùng).\n\
+                         VoiceType IM: chọn “VoiceType” trong System Settings → Keyboard → Virtual Keyboard \
+                         (thay cho fcitx5).",
+                    );
                 }
-                ui.weak(
-                    "fcitx5 addon: cài addon VoiceType cho fcitx5 (khuyên dùng).\n\
-                     VoiceType IM: chọn “VoiceType” trong System Settings → Keyboard → Virtual Keyboard \
-                     (thay cho fcitx5).",
-                );
             });
         });
     }
