@@ -1,0 +1,9 @@
+pub mod app;
+pub mod audio;
+pub mod config;
+pub mod desktop;
+pub mod hotkeys;
+pub mod llm;
+pub mod output;
+pub mod overlay;
+pub mod stt;
