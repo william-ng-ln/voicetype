@@ -1,12 +1,32 @@
-//! macOS backend. Status: control channel and single instance work (unix
-//! socket via [`crate::ipc::local_socket`]); everything else is a stub that
-//! logs "not implemented yet". See `platform/README.md` for the contract.
+//! macOS backend. See `platform/README.md` for the contract.
 //!
-//! Keep everything macOS-specific inside this directory: split this file
-//! into submodules (hotkeys.rs, output.rs, tray.rs, overlay.rs, notify.rs)
-//! as they get real implementations.
+//! - Main loop: `NSApplication` with the *accessory* activation policy (no
+//!   Dock icon, no menu bar of its own; `LSUIElement` in the bundle's
+//!   Info.plist does the same before launch). Everything AppKit runs on the
+//!   main thread; the daemon's handles queue work there with GCD ([`on_main`]).
+//! - Control channel / single instance: unix socket ([`crate::ipc::local_socket`]).
+//! - Hotkeys: listen-only `CGEventTap` ([`hotkeys`]), needs Input Monitoring.
+//! - Text output: synthetic Unicode key events ([`output`]), needs Accessibility.
+//! - Menu bar item: `NSStatusItem` ([`tray`]).
+//! - Pill: borderless non-activating `NSPanel` ([`overlay`]).
+//! - Notifications: `UNUserNotificationCenter` ([`notify`]).
+//! - Microphone permission and login item (`SMAppService`, not wired to the
+//!   settings UI yet): [`permissions`].
 
-use anyhow::{Result, anyhow, bail};
+mod hotkeys;
+mod notify;
+mod output;
+mod overlay;
+mod permissions;
+mod tray;
+
+use anyhow::{Result, anyhow};
+use dispatch2::DispatchQueue;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+};
+use objc2_foundation::NSPoint;
 use tokio::sync::mpsc;
 
 use crate::app::AppEvent;
@@ -16,27 +36,71 @@ use crate::hotkeys::KeyInput;
 use crate::ipc::local_socket::{self, Endpoint, Server};
 use crate::ipc::{Command, StartError};
 use crate::overlay::Overlay;
-use crate::platform::{Backend, Notify, TextSink};
+use crate::platform::Backend;
 use crate::tray::{StatusUi, TrayModel};
+
+pub use notify::Notifier;
+pub use output::Output;
 
 /// The fcitx5 / input-method choice is Linux-only.
 pub const HAS_OUTPUT_BACKENDS: bool = false;
 
-/// Runs `daemon` on a background thread; the main thread is reserved for
-/// AppKit, which requires NSStatusItem and windows on the main thread.
+/// Runs `f` on the main thread (asynchronously, in order, from the AppKit
+/// run loop). Safe to call from any thread; never blocks.
+pub(crate) fn on_main(f: impl FnOnce(MainThreadMarker) + Send + 'static) {
+    DispatchQueue::main().exec_async(move || {
+        let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+        f(mtm)
+    });
+}
+
+/// Runs `daemon` on a background thread and the AppKit run loop on this
+/// (main) thread until `daemon` returns.
 pub fn run_main_loop<F>(daemon: F) -> Result<()>
 where
     F: FnOnce() -> Result<()> + Send + 'static,
 {
-    // TODO(macos): create NSApplication (activation policy Accessory: no Dock
-    // icon), start `daemon` on a thread, run `NSApp.run()` here and stop it
-    // (on the main queue) when `daemon` returns. Until then, just wait.
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| anyhow!("run_main_loop must be called on the main thread"))?;
+    let app = NSApplication::sharedApplication(mtm);
+    // No Dock icon and no app menu: VoiceType lives in the menu bar only.
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+
     let worker = std::thread::Builder::new()
         .name("daemon".into())
-        .spawn(daemon)?;
+        .spawn(move || {
+            let result = daemon();
+            on_main(stop_app);
+            result
+        })?;
+
+    // Returns after `stop_app` (queued above) has run.
+    app.run();
+
     worker
         .join()
         .map_err(|_| anyhow!("daemon thread panicked"))?
+}
+
+/// Ends `NSApplication::run`. `stop:` only takes effect after the run loop
+/// has handled an event, and a GCD block isn't one, so post a dummy event.
+fn stop_app(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    app.stop(None);
+    let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        NSEventType::ApplicationDefined,
+        NSPoint::new(0.0, 0.0),
+        NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        0,
+        0,
+        0,
+    );
+    if let Some(event) = event {
+        app.postEvent_atStart(&event, true);
+    }
 }
 
 /// Client side of the control channel (CLI subcommands, settings window).
@@ -54,12 +118,18 @@ impl Backend for Platform {
     type TextSink = Output;
 
     async fn start(events: mpsc::UnboundedSender<AppEvent>) -> Result<Self, StartError> {
-        let server = local_socket::serve(&Endpoint::default_for_user(), events).await?;
+        let server = local_socket::serve(&Endpoint::default_for_user(), events.clone()).await?;
+        // Ask for the microphone now rather than when the first recording
+        // starts (the system prompt would otherwise eat the first words).
+        if let Some(warning) = permissions::check_microphone() {
+            tracing::warn!("{warning}");
+            let _ = events.send(AppEvent::Warning(Some(warning)));
+        }
         Ok(Platform { _server: server })
     }
 
     fn notifier(&self) -> Notifier {
-        Notifier
+        Notifier::new()
     }
 
     fn text_sink(&self, _cfg: &Config) -> Output {
@@ -68,71 +138,17 @@ impl Backend for Platform {
 
     async fn spawn_tray(
         &self,
-        _model: TrayModel,
-        _events: mpsc::UnboundedSender<AppEvent>,
+        model: TrayModel,
+        events: mpsc::UnboundedSender<AppEvent>,
     ) -> Result<StatusUi> {
-        // TODO(macos): NSStatusItem (e.g. via the `tray-icon` crate), created on
-        // the main thread: template icon from TrayModel::icon(), tooltip from
-        // TrayModel::tooltip(), NSMenu from TrayModel::menu().
-        bail!("menu bar icon not implemented yet on macOS")
+        Ok(tray::spawn(model, events))
     }
 
-    fn spawn_overlay(&self, _level: Level) -> Option<Overlay> {
-        // TODO(macos): borderless non-activating NSPanel (ignoresMouseEvents,
-        // transparent background, level above the Dock, all Spaces) centred just
-        // above NSScreen.visibleFrame's bottom; draw with overlay::render into a
-        // CGImage/CALayer at backingScaleFactor; state in overlay::PillState.
-        tracing::warn!("status pill not implemented yet on macOS");
-        None
+    fn spawn_overlay(&self, level: Level) -> Option<Overlay> {
+        Some(overlay::spawn(level))
     }
 
-    fn spawn_key_source(&self, _keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
-        // TODO(macos): listen-only CGEventTap (kCGEventKeyDown/KeyUp/FlagsChanged)
-        // on its own CFRunLoop thread; map virtual key codes and modifier flags to
-        // hotkeys::Key and send (Key, KeyAction). Needs the Input Monitoring
-        // permission: return a user-facing message when it's missing.
-        tracing::warn!("global hotkeys not implemented yet on macOS");
-        Some("Phím tắt chưa được hỗ trợ trên macOS (đang phát triển).".into())
+    fn spawn_key_source(&self, keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
+        hotkeys::spawn(keys)
     }
-}
-
-/// Desktop notifications.
-#[derive(Clone)]
-pub struct Notifier;
-
-impl Notify for Notifier {
-    async fn notify(&self, summary: &str, body: &str, _replaces: u32, _timeout_ms: i32) -> u32 {
-        // TODO(macos): UNUserNotificationCenter (needs a bundled .app with an
-        // identifier; ask for authorization once).
-        tracing::warn!("notification (not implemented yet on macOS): {summary}: {body}");
-        0
-    }
-}
-
-/// Types text into the focused field.
-pub struct Output;
-
-impl TextSink for Output {
-    fn supports_preedit(&self) -> bool {
-        // Synthesized key events can't show uncommitted text: the pill shows
-        // the live transcript.
-        false
-    }
-
-    async fn set_preedit(&self, _text: &str) {}
-
-    async fn clear_preedit(&self) {}
-
-    async fn commit(&self, _text: &str) -> Result<()> {
-        // TODO(macos): CGEventCreateKeyboardEvent + CGEventKeyboardSetUnicodeString
-        // in chunks (≤ 20 UTF-16 units per event), posted to kCGHIDEventTap. Needs
-        // the Accessibility permission.
-        bail!("text output not implemented yet on macOS")
-    }
-
-    async fn status(&self) -> String {
-        "Chèn chữ: chưa hỗ trợ trên macOS".into()
-    }
-
-    fn reconfigure(&self, _cfg: &Config) {}
 }
