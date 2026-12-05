@@ -65,7 +65,18 @@ if [[ "${1:-}" == "--fcitx" ]]; then
     echo "==> Installing fcitx5 addon to /usr (sudo)"
     sudo cmake --install fcitx5-addon/build
     echo "==> Restarting fcitx5"
-    (setsid fcitx5 -r -d >/dev/null 2>&1 &) || true
+    # `fcitx5 -r` doesn't replace a running instance reliably (it gives up
+    # when the D-Bus name is taken), so ask the old one to quit. When KWin
+    # runs fcitx5 as its virtual keyboard it starts it again by itself.
+    if pgrep -x fcitx5 >/dev/null; then
+        fcitx5-remote -e 2>/dev/null || pkill -x fcitx5 || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            pgrep -x fcitx5 >/dev/null || break
+            sleep 0.3
+        done
+        sleep 2
+    fi
+    pgrep -x fcitx5 >/dev/null || (setsid fcitx5 -d >/dev/null 2>&1 &) || true
 fi
 
 if ! id -nG | tr ' ' '\n' | grep -qx input; then
