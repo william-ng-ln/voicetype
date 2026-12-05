@@ -65,18 +65,20 @@ if [[ "${1:-}" == "--fcitx" ]]; then
     echo "==> Installing fcitx5 addon to /usr (sudo)"
     sudo cmake --install fcitx5-addon/build
     echo "==> Restarting fcitx5"
-    # `fcitx5 -r` doesn't replace a running instance reliably (it gives up
-    # when the D-Bus name is taken), so ask the old one to quit. When KWin
-    # runs fcitx5 as its virtual keyboard it starts it again by itself.
-    if pgrep -x fcitx5 >/dev/null; then
-        fcitx5-remote -e 2>/dev/null || pkill -x fcitx5 || true
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            pgrep -x fcitx5 >/dev/null || break
-            sleep 0.3
-        done
+    # Under KWin, fcitx5 must be started by KWin (as its virtual keyboard) to
+    # get the Wayland input-method connection; one started any other way
+    # (`fcitx5 -r`, D-Bus activation) sees no keys. KWin doesn't restart it
+    # after a clean exit, but does when its InputMethod setting changes.
+    im=$(kreadconfig6 --file kwinrc --group Wayland --key InputMethod 2>/dev/null || true)
+    if [[ "$im" == *fcitx* ]]; then
+        kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod ""
         sleep 2
+        pkill -x fcitx5 || true  # in case it outlived the switch
+        sleep 1
+        kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod "$im"
+    else
+        (setsid fcitx5 -r -d >/dev/null 2>&1 &) || true
     fi
-    pgrep -x fcitx5 >/dev/null || (setsid fcitx5 -d >/dev/null 2>&1 &) || true
 fi
 
 if ! id -nG | tr ' ' '\n' | grep -qx input; then
