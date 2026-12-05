@@ -47,3 +47,7 @@ Tệp `~/.config/voicetype/config.toml` (quyền 600, vì chứa API key). LLM h
 - **Anthropic**: gọi `<URL>/v1/messages`.
 
 Log chi tiết: `RUST_LOG=voicetype=debug voicetype`.
+
+## License
+
+MIT, xem [LICENSE](LICENSE).
