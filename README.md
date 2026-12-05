@@ -13,8 +13,8 @@ Voice typing into any app. Hold a key and speak, or turn on realtime dictation, 
 | Platform | Status |
 |---|---|
 | Linux: KDE Plasma 6 on Wayland | ✅ Available |
-| macOS | 🚧 Planned |
-| Windows | 🚧 Planned |
+| macOS 11+ | 🧪 Beta: builds and passes tests in CI, not yet tested on real hardware |
+| Windows 10/11 | 🧪 Beta: builds and passes tests in CI, not yet tested on real hardware |
 
 The speech, LLM, audio, configuration and settings code is platform-independent. Each platform needs its own hotkeys, text insertion, tray and overlay window.
 

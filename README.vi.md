@@ -9,8 +9,8 @@ Nhập liệu bằng giọng nói vào bất kỳ ứng dụng nào. Dùng Eleve
 | Nền tảng | Trạng thái |
 |---|---|
 | Linux: KDE Plasma 6 (Wayland) | ✅ Đã có |
-| macOS | 🚧 Dự kiến |
-| Windows | 🚧 Dự kiến |
+| macOS 11+ | 🧪 Beta: build và test qua CI, chưa thử trên máy thật |
+| Windows 10/11 | 🧪 Beta: build và test qua CI, chưa thử trên máy thật |
 
 ## Thành phần
 
