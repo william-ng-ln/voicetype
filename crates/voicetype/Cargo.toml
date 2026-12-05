@@ -37,5 +37,33 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 # TODO(windows): add `windows` / `tray-icon` / toast crates here.
 [target.'cfg(target_os = "windows")'.dependencies]
 
-# TODO(macos): add `objc2*` / `tray-icon` / `core-graphics` crates here.
+# macOS: AppKit (menu bar item, pill panel), CoreGraphics (event tap, synthetic
+# typing, pill bitmap), notifications, microphone permission, login item.
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "objc2-core-foundation", "objc2-quartz-core",
+    "NSApplication", "NSResponder", "NSRunningApplication", "NSEvent", "NSGraphicsContext",
+    "NSGraphics", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl",
+    "NSCell", "NSView", "NSImage", "NSMenu", "NSMenuItem", "NSPanel", "NSWindow", "NSScreen",
+    "NSColor",
+] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "AVCaptureDevice", "AVMediaFormat",
+] }
+objc2-core-foundation = { version = "0.3.2", features = ["objc2"] }
+objc2-core-graphics = "0.3.2"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation", "NSArray", "NSBundle", "NSDate", "NSError",
+    "NSGeometry", "NSObjCRuntime", "NSObject", "NSRunLoop", "NSString", "NSThread", "NSTimer",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std", "objc2-core-foundation", "CALayer", "CAMediaTiming",
+] }
+objc2-service-management = "0.3.2"
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound",
+    "UNNotificationTrigger", "UNUserNotificationCenter",
+] }
