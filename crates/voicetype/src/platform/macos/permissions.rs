@@ -13,9 +13,7 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 /// Returns a message for the user if recording can't work.
 pub fn check_microphone() -> Option<String> {
     // SAFETY: reading an immutable framework constant.
-    let Some(audio) = (unsafe { AVMediaTypeAudio }) else {
-        return None;
-    };
+    let audio = unsafe { AVMediaTypeAudio }?;
     // SAFETY: `audio` is a valid media type.
     let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio) };
     match status {
