@@ -4,7 +4,9 @@
 //!
 //! Each platform only has to deliver a stream of [`KeyInput`]s (see
 //! `platform::Backend::spawn_key_source`); [`spawn`] runs the matcher on it.
-//! Keys must be observed, not grabbed, so they still reach the focused app.
+//! Keys are observed, not grabbed, so they still reach the focused app, with
+//! one exception: [`Swallower`] tells a platform hook which presses of a
+//! shortcut's main key (the `T` of `Meta+Shift+T`) to keep from the app.
 
 use anyhow::{Result, anyhow, bail};
 use std::collections::HashSet;
@@ -13,10 +15,11 @@ use tokio::sync::{mpsc, watch};
 use crate::config::Hotkeys;
 use crate::i18n::{fill, tr};
 
-const CTRL: u8 = 1;
-const ALT: u8 = 2;
-const SHIFT: u8 = 4;
-const META: u8 = 8;
+/// Modifier bits, as used in [`Combo`] and sent to the fcitx5 addon.
+pub const CTRL: u8 = 1;
+pub const ALT: u8 = 2;
+pub const SHIFT: u8 = 4;
+pub const META: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyEvent {
@@ -120,7 +123,8 @@ impl Key {
             .find(|k| k.name() == Some(canonical))
     }
 
-    fn modifier_bit(self) -> u8 {
+    /// Modifier bit of this key, 0 for non-modifier keys.
+    pub fn modifier_bit(self) -> u8 {
         match self {
             Key::LeftCtrl | Key::RightCtrl => CTRL,
             Key::LeftAlt | Key::RightAlt => ALT,
@@ -198,6 +202,17 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    /// Shortcuts that have a main (non-modifier) key, as `(modifier bits,
+    /// key)`. These are the ones whose key press [`Swallower`] keeps from the
+    /// focused app; modifier-only shortcuts (`Alt+Meta`) are never swallowed.
+    pub fn keyed(&self) -> Vec<(u8, Key)> {
+        [&self.hold, &self.dictation, &self.language]
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some((c.mods, c.key?)))
+            .collect()
+    }
+
     pub fn from(h: &Hotkeys) -> Bindings {
         let p = |name: &str, s: &str| match Combo::parse(s) {
             Ok(c) => Some(c),
@@ -286,6 +301,88 @@ impl Matcher {
             }
             KeyAction::Repeat => {}
         }
+    }
+}
+
+/// Decides, synchronously inside a platform's keyboard hook, which key
+/// events to keep from the focused app.
+///
+/// A press of a shortcut's main key is swallowed when the held modifiers
+/// match the shortcut exactly and no other non-modifier key is down (the same
+/// rule as [`Matcher`]). Its autorepeats and its release are swallowed too,
+/// even if the modifiers were let go first. Modifier keys are never swallowed,
+/// so modifier-only shortcuts like `Alt+Meta` behave exactly as before.
+#[derive(Default)]
+pub struct Swallower {
+    pressed: HashSet<Key>,
+    swallowed: HashSet<Key>,
+}
+
+impl Swallower {
+    pub fn new() -> Swallower {
+        Swallower::default()
+    }
+
+    /// Feeds one key event; returns `true` if it must not reach the app.
+    pub fn feed(&mut self, bindings: &Bindings, key: Key, action: KeyAction) -> bool {
+        match action {
+            KeyAction::Press => {
+                if self.swallowed.contains(&key) {
+                    // A second press without release (lost event): keep eating it.
+                    return true;
+                }
+                let others = self
+                    .pressed
+                    .iter()
+                    .filter(|k| k.modifier_bit() == 0 && **k != key)
+                    .count();
+                self.pressed.insert(key);
+                if key.modifier_bit() != 0 || others != 0 {
+                    return false;
+                }
+                let mods = self.pressed.iter().fold(0, |m, k| m | k.modifier_bit());
+                let hit = bindings
+                    .keyed()
+                    .into_iter()
+                    .any(|(m, k)| k == key && m == mods);
+                if hit {
+                    self.swallowed.insert(key);
+                }
+                hit
+            }
+            KeyAction::Repeat => self.swallowed.contains(&key),
+            KeyAction::Release => {
+                self.pressed.remove(&key);
+                self.swallowed.remove(&key)
+            }
+        }
+    }
+}
+
+/// A [`Swallower`] that follows shortcut changes on its own, for platform
+/// hooks running on their own (non-tokio) thread.
+pub struct SwallowFilter {
+    hotkeys: watch::Receiver<Hotkeys>,
+    bindings: Bindings,
+    swallower: Swallower,
+}
+
+impl SwallowFilter {
+    pub fn new(mut hotkeys: watch::Receiver<Hotkeys>) -> SwallowFilter {
+        let bindings = Bindings::from(&hotkeys.borrow_and_update());
+        SwallowFilter {
+            hotkeys,
+            bindings,
+            swallower: Swallower::new(),
+        }
+    }
+
+    /// See [`Swallower::feed`]. Picks up changed shortcuts first.
+    pub fn feed(&mut self, key: Key, action: KeyAction) -> bool {
+        if self.hotkeys.has_changed().unwrap_or(false) {
+            self.bindings = Bindings::from(&self.hotkeys.borrow_and_update());
+        }
+        self.swallower.feed(&self.bindings, key, action)
     }
 }
 
@@ -430,6 +527,97 @@ mod tests {
             run(&[(LeftAlt, Press), (LeftMeta, Press), (Other(999), Press)]),
             vec![HoldStart, HoldCancel]
         );
+    }
+
+    fn swallowed(seq: &[(Key, KeyAction)]) -> Vec<bool> {
+        let b = Bindings::from(&Hotkeys::default());
+        let mut s = Swallower::new();
+        seq.iter().map(|(k, a)| s.feed(&b, *k, *a)).collect()
+    }
+
+    #[test]
+    fn swallows_only_the_main_key_of_a_shortcut() {
+        use Key::*;
+        assert_eq!(
+            swallowed(&[
+                (LeftMeta, Press),
+                (LeftShift, Press),
+                (T, Press),
+                (T, Repeat),
+                (T, Release),
+                (LeftShift, Release),
+                (LeftMeta, Release),
+            ]),
+            vec![false, false, true, true, true, false, false]
+        );
+        // Modifiers released before the key: the release is still swallowed.
+        assert_eq!(
+            swallowed(&[
+                (RightMeta, Press),
+                (RightShift, Press),
+                (L, Press),
+                (RightShift, Release),
+                (RightMeta, Release),
+                (L, Release),
+            ]),
+            vec![false, false, true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn passes_everything_else_through() {
+        use Key::*;
+        // Plain T, Shift+T, extra modifier, another key already held.
+        assert_eq!(swallowed(&[(T, Press), (T, Release)]), vec![false, false]);
+        assert_eq!(
+            swallowed(&[(LeftShift, Press), (T, Press), (T, Release)]),
+            vec![false, false, false]
+        );
+        assert_eq!(
+            swallowed(&[
+                (LeftCtrl, Press),
+                (LeftMeta, Press),
+                (LeftShift, Press),
+                (T, Press),
+            ]),
+            vec![false, false, false, false]
+        );
+        assert_eq!(
+            swallowed(&[
+                (LeftMeta, Press),
+                (LeftShift, Press),
+                (A, Press),
+                (T, Press),
+            ]),
+            vec![false, false, false, false]
+        );
+        // Modifier-only hold-to-speak is never swallowed.
+        assert_eq!(
+            swallowed(&[
+                (LeftAlt, Press),
+                (LeftMeta, Press),
+                (LeftMeta, Release),
+                (LeftAlt, Release),
+            ]),
+            vec![false; 4]
+        );
+    }
+
+    #[test]
+    fn swallow_filter_follows_shortcut_changes() {
+        use Key::*;
+        let (tx, rx) = watch::channel(Hotkeys::default());
+        let mut f = SwallowFilter::new(rx);
+        assert!(!f.feed(LeftCtrl, Press));
+        assert!(!f.feed(F9, Press));
+        f.feed(F9, Release);
+        tx.send(Hotkeys {
+            dictation: "Ctrl+F9".into(),
+            ..Hotkeys::default()
+        })
+        .unwrap();
+        assert!(f.feed(F9, Press));
+        assert!(f.feed(F9, Release));
     }
 
     #[test]

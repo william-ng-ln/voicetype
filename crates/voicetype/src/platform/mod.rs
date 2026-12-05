@@ -26,11 +26,11 @@
 use std::future::Future;
 
 use anyhow::Result;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::app::AppEvent;
 use crate::audio::Level;
-use crate::config::Config;
+use crate::config::{Config, Hotkeys};
 use crate::hotkeys::KeyInput;
 use crate::ipc::StartError;
 use crate::overlay::Overlay;
@@ -106,11 +106,21 @@ pub trait Backend: Sized + Send + Sync + 'static {
     /// Creates the status pill window (hidden). `None` if unsupported.
     fn spawn_overlay(&self, level: Level) -> Option<Overlay>;
 
-    /// Starts delivering global key presses/releases to `keys` (observed, not
-    /// grabbed). Returns a message for the user if hotkeys can't work
-    /// (missing permission, ...); the daemon still runs, controlled via the
-    /// tray and the CLI.
-    fn spawn_key_source(&self, keys: mpsc::UnboundedSender<KeyInput>) -> Option<String>;
+    /// Starts delivering global key presses/releases to `keys`. Returns a
+    /// message for the user if hotkeys can't work (missing permission, ...);
+    /// the daemon still runs, controlled via the tray and the CLI.
+    ///
+    /// Keys are observed, except the main key of a matched shortcut (the `T`
+    /// of `Meta+Shift+T`): where the platform can, it keeps that key's press,
+    /// autorepeats and release from the focused app, as decided by
+    /// [`crate::hotkeys::Swallower`]. `hotkeys` carries the current shortcuts
+    /// (updated when the user changes them) for that decision. Modifier keys
+    /// are never swallowed.
+    fn spawn_key_source(
+        &self,
+        keys: mpsc::UnboundedSender<KeyInput>,
+        hotkeys: watch::Receiver<Hotkeys>,
+    ) -> Option<String>;
 }
 
 /// Desktop notifications.

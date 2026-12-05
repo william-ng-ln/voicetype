@@ -27,11 +27,11 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
 };
 use objc2_foundation::NSPoint;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::app::AppEvent;
 use crate::audio::Level;
-use crate::config::Config;
+use crate::config::{Config, Hotkeys};
 use crate::hotkeys::KeyInput;
 use crate::ipc::local_socket::{self, Endpoint, Server};
 use crate::ipc::{Command, StartError};
@@ -149,7 +149,11 @@ impl Backend for Platform {
         Some(overlay::spawn(level))
     }
 
-    fn spawn_key_source(&self, keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
-        hotkeys::spawn(keys)
+    fn spawn_key_source(
+        &self,
+        keys: mpsc::UnboundedSender<KeyInput>,
+        shortcuts: watch::Receiver<Hotkeys>,
+    ) -> Option<String> {
+        hotkeys::spawn(keys, shortcuts)
     }
 }

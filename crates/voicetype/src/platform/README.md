@@ -47,7 +47,7 @@ signatures; see the docs in `platform/mod.rs`):
 | `text_sink(cfg)` | `TextSink`: `commit(text)` types text into the focused field. `supports_preedit()`: `false` means the engine never calls `set_preedit`/`clear_preedit` and the live transcript is shown only in the pill. `status()` is one tooltip line. |
 | `spawn_tray(model, events)` | Show the tray icon from `TrayModel` (`icon()`, `title()`, `tooltip()`, `menu()`); send the `AppEvent` of a chosen entry, and `activate_event()` on left click. Return a `StatusUi::new(|model| ...)` that queues updates (must not block). |
 | `spawn_overlay(level)` | Create the pill window (hidden); return `Overlay::new(|msg| ...)` that queues `PillMsg`s to it. The window: transparent, always on top (above panels / taskbar / Dock), never focused or activated, click-through, `SURFACE_W`×`SURFACE_H` logical px centred horizontally with its bottom `MARGIN_BOTTOM` px above the work area's bottom. Drive it with `PillState` (see its doc comment for the loop) and draw with `overlay::render` into a `tiny_skia::Pixmap` (premultiplied RGBA) at the screen's scale factor, animating at roughly display rate while visible. `None` if impossible. |
-| `spawn_key_source(keys)` | Deliver every global key press / release / autorepeat as `(hotkeys::Key, KeyAction)`; unknown keys as `Key::Other(code)`. Observe, never swallow. Return `Some(message)` for the user if it can't work (missing permission). The shared `hotkeys::spawn` does the matching. |
+| `spawn_key_source(keys, hotkeys)` | Deliver every global key press / release / autorepeat as `(hotkeys::Key, KeyAction)`; unknown keys as `Key::Other(code)`. Observe every key, except: swallow the press, autorepeats and release of a matched shortcut's main key (the `T` of `Meta+Shift+T`) where the platform can, as decided by `hotkeys::SwallowFilter` built from `hotkeys` (a `watch::Receiver<Hotkeys>` that follows shortcut changes). Never swallow modifiers. Return `Some(message)` for the user if it can't work (missing permission). The shared `hotkeys::spawn` does the matching. |
 
 ### Threading
 
@@ -68,7 +68,8 @@ hardware yet**; see the testing checklists in the porting reports.
 |---|---|---|---|
 | Control channel + single instance | D-Bus `org.voicetype.Daemon` | ✅ named pipe (`ipc::local_socket`) | ✅ unix socket in `$TMPDIR` (`ipc::local_socket`) |
 | Main loop | not needed | ✅ message-only window + message pump | ✅ `NSApplication` (accessory policy), GCD main queue |
-| Hotkeys | evdev | ✅ `WH_KEYBOARD_LL` hook | ✅ listen-only `CGEventTap` (Input Monitoring permission) |
+| Hotkeys | evdev | ✅ `WH_KEYBOARD_LL` hook | ✅ `CGEventTap` (Input Monitoring permission) |
+| Swallow shortcut keys | fcitx5 addon (`SetShortcuts`), only in fields served by fcitx5; not with `voicetype-im` | ✅ hook returns 1 (+ Win mask key) | ✅ active tap returns NULL (Accessibility permission; falls back to listen-only) |
 | Text output | fcitx5 addon / `voicetype-im` over D-Bus, with preedit | ✅ `SendInput` + `KEYEVENTF_UNICODE`, no preedit | ✅ `CGEventKeyboardSetUnicodeString`, no preedit (Accessibility permission) |
 | Tray | ksni (StatusNotifierItem) | ✅ `tray-icon` + `muda` | ✅ `NSStatusItem` + `NSMenu` |
 | Pill window | wlr-layer-shell | ✅ layered `WS_EX_TRANSPARENT \| WS_EX_NOACTIVATE \| WS_EX_TOPMOST` window above the taskbar | ✅ non-activating `NSPanel`, `ignoresMouseEvents`, above the Dock |

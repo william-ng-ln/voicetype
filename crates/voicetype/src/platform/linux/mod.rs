@@ -13,14 +13,15 @@ pub mod ipc;
 mod notify;
 pub mod output;
 mod overlay;
+mod swallow;
 mod tray;
 
 use anyhow::{Context, Result};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::app::AppEvent;
 use crate::audio::Level;
-use crate::config::Config;
+use crate::config::{Config, Hotkeys};
 use crate::hotkeys::KeyInput;
 use crate::ipc::StartError;
 use crate::overlay::Overlay;
@@ -103,7 +104,15 @@ impl Backend for Platform {
         overlay
     }
 
-    fn spawn_key_source(&self, keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
+    fn spawn_key_source(
+        &self,
+        keys: mpsc::UnboundedSender<KeyInput>,
+        shortcuts: watch::Receiver<Hotkeys>,
+    ) -> Option<String> {
+        // evdev only observes keys. Swallowing the main key of a shortcut is
+        // done inside fcitx5 by the VoiceType addon, which gets the list of
+        // shortcuts from `swallow`.
+        swallow::spawn(self.conn.clone(), shortcuts);
         hotkeys::spawn_key_source(keys)
     }
 }

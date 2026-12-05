@@ -1,8 +1,12 @@
-//! Global key events through a listen-only `CGEventTap`.
+//! Global key events through a `CGEventTap`.
 //!
-//! The tap only observes (`kCGEventTapOptionListenOnly`), so keys still reach
-//! the focused app. It needs the *Input Monitoring* permission
-//! (System Settings › Privacy & Security › Input Monitoring); macOS applies a
+//! The tap is created as an active filter (`kCGEventTapOptionDefault`) so it
+//! can swallow the main key of a matched shortcut (the `T` of `Meta+Shift+T`,
+//! decided by [`SwallowFilter`]) by returning NULL; every other event is
+//! passed through unchanged. An active tap needs the *Accessibility*
+//! permission. Without it, we fall back to a listen-only tap
+//! (`kCGEventTapOptionListenOnly`, needs *Input Monitoring*): hotkeys still
+//! work, but the shortcut's key also reaches the focused app. macOS applies a
 //! newly granted permission only to processes started afterwards.
 
 use std::ffi::c_void;
@@ -14,14 +18,18 @@ use objc2_core_graphics::{
     CGEventTapPlacement, CGEventTapProxy, CGEventType, CGPreflightListenEventAccess,
     CGRequestListenEventAccess,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
-use crate::hotkeys::{Key, KeyAction, KeyInput};
+use crate::config::Hotkeys;
+use crate::hotkeys::{Key, KeyAction, KeyInput, SwallowFilter};
 use crate::i18n::tr;
 
 /// Starts the event tap thread. Returns a message for the user if the tap
 /// can't be created (missing permission).
-pub fn spawn(keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
+pub fn spawn(
+    keys: mpsc::UnboundedSender<KeyInput>,
+    shortcuts: watch::Receiver<Hotkeys>,
+) -> Option<String> {
     if !CGPreflightListenEventAccess() {
         // Shows the system prompt (once) and adds VoiceType to the list in
         // System Settings; the answer only applies after a restart.
@@ -30,7 +38,7 @@ pub fn spawn(keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
     let spawned = std::thread::Builder::new()
         .name("event-tap".into())
-        .spawn(move || run(keys, ready_tx));
+        .spawn(move || run(keys, shortcuts, ready_tx));
     if spawned.is_err() {
         return Some(tr().hotkeys_start_failed.into());
     }
@@ -46,26 +54,50 @@ struct TapState {
     keys: mpsc::UnboundedSender<KeyInput>,
     /// The tap itself, to re-enable it if macOS disables it.
     port: Option<CFRetained<CFMachPort>>,
+    /// Decides which keys to swallow; `None` for a listen-only tap.
+    filter: Option<SwallowFilter>,
 }
 
-fn run(keys: mpsc::UnboundedSender<KeyInput>, ready: std::sync::mpsc::Sender<bool>) {
+fn run(
+    keys: mpsc::UnboundedSender<KeyInput>,
+    shortcuts: watch::Receiver<Hotkeys>,
+    ready: std::sync::mpsc::Sender<bool>,
+) {
     let mask: CGEventMask = (1 << CGEventType::KeyDown.0)
         | (1 << CGEventType::KeyUp.0)
         | (1 << CGEventType::FlagsChanged.0);
-    let mut state = Box::new(TapState { keys, port: None });
+    let mut state = Box::new(TapState {
+        keys,
+        port: None,
+        filter: Some(SwallowFilter::new(shortcuts)),
+    });
     let state_ptr: *mut TapState = &mut *state;
 
-    // SAFETY: `callback` matches CGEventTapCallBack; `state_ptr` stays valid
-    // while the run loop below runs (the tap is never removed before that).
-    let port = unsafe {
-        CGEvent::tap_create(
-            CGEventTapLocation::SessionEventTap,
-            CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
-            mask,
-            Some(callback),
-            state_ptr.cast::<c_void>(),
-        )
+    let create = |options: CGEventTapOptions| {
+        // SAFETY: `callback` matches CGEventTapCallBack; `state_ptr` stays
+        // valid while the run loop below runs (the tap is never removed
+        // before that).
+        unsafe {
+            CGEvent::tap_create(
+                CGEventTapLocation::SessionEventTap,
+                CGEventTapPlacement::HeadInsertEventTap,
+                options,
+                mask,
+                Some(callback),
+                state_ptr.cast::<c_void>(),
+            )
+        }
+    };
+    let port = match create(CGEventTapOptions::Default) {
+        Some(port) => Some(port),
+        None => {
+            tracing::warn!(
+                "active CGEventTap unavailable (Accessibility permission missing?); \
+                 listening only, shortcut keys will also reach apps"
+            );
+            state.filter = None;
+            create(CGEventTapOptions::ListenOnly)
+        }
     };
     let Some(port) = port else {
         tracing::warn!("CGEventTapCreate failed (Input Monitoring permission missing?)");
@@ -100,8 +132,9 @@ unsafe extern "C-unwind" fn callback(
     user_info: *mut c_void,
 ) -> *mut CGEvent {
     // SAFETY: `user_info` is the `TapState` owned by the tap thread, and the
-    // callback runs on that same thread.
-    let state = unsafe { &*(user_info as *const TapState) };
+    // callback runs on that same thread, never reentrantly.
+    let state = unsafe { &mut *(user_info as *mut TapState) };
+    let mut swallow = false;
     // SAFETY: the event is valid for the duration of the callback.
     let ev = unsafe { event.as_ref() };
 
@@ -124,7 +157,11 @@ unsafe extern "C-unwind" fn callback(
             } else {
                 KeyAction::Press
             };
-            let _ = state.keys.send((key_from_code(code), action));
+            let key = key_from_code(code);
+            if let Some(filter) = &mut state.filter {
+                swallow = filter.feed(key, action);
+            }
+            let _ = state.keys.send((key, action));
         }
         CGEventType::FlagsChanged => {
             let code = keycode(ev);
@@ -137,10 +174,19 @@ unsafe extern "C-unwind" fn callback(
                     } else {
                         KeyAction::Release
                     };
+                    // Modifiers are never swallowed, but the filter must
+                    // know which ones are held.
+                    if let Some(filter) = &mut state.filter {
+                        filter.feed(key, action);
+                    }
                     let _ = state.keys.send((key, action));
                 }
                 // Caps Lock only reports toggles: treat each as a tap.
                 None => {
+                    if let Some(filter) = &mut state.filter {
+                        filter.feed(key, KeyAction::Press);
+                        filter.feed(key, KeyAction::Release);
+                    }
                     let _ = state.keys.send((key, KeyAction::Press));
                     let _ = state.keys.send((key, KeyAction::Release));
                 }
@@ -148,7 +194,11 @@ unsafe extern "C-unwind" fn callback(
         }
         _ => {}
     }
-    // Listen-only taps ignore the return value; pass the event through.
+    if swallow {
+        // Dropped: the focused app never sees it.
+        return std::ptr::null_mut();
+    }
+    // Pass the event through unchanged (listen-only taps ignore this).
     event.as_ptr()
 }
 

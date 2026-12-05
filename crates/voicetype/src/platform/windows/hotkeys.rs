@@ -3,9 +3,11 @@
 //! The hook runs on its own thread, which must pump messages (Windows calls
 //! the hook procedure from that thread's message loop) and must answer
 //! quickly, or Windows silently removes the hook. The procedure only maps
-//! the key and queues it for the shared matcher ([`crate::hotkeys::spawn`]);
-//! it always passes the event on (`CallNextHookEx`), so keys still reach the
-//! focused app.
+//! the key and queues it for the shared matcher ([`crate::hotkeys::spawn`]).
+//! It passes every event on (`CallNextHookEx`) except the main key of a
+//! matched shortcut (the `T` of `Meta+Shift+T`, decided by
+//! [`SwallowFilter`]), which it swallows by returning 1 so the focused app
+//! doesn't also type it.
 //!
 //! Keys are identified by scan code where possible, so a shortcut names the
 //! same physical key whatever the keyboard layout (as evdev codes do on
@@ -16,13 +18,14 @@
 //! Ctrl, Alt or Shift (e.g. the default hold-to-speak `Alt+Meta`), we inject
 //! one press of the unassigned key `0xE8` while Win is still down, so
 //! releasing it doesn't open Start (the same "menu mask key" trick
-//! AutoHotkey uses). A shortcut made of the Win key alone can't be masked
-//! this way, since the hook doesn't know the configured shortcuts.
+//! AutoHotkey uses). The mask key is also injected when we swallow a
+//! shortcut's main key while Win is down (e.g. `Meta+T`): Windows never saw
+//! that key, so it would otherwise treat the release of Win as a lone press.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -35,7 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP,
 };
 
-use crate::hotkeys::{Key, KeyAction, KeyInput};
+use crate::config::Hotkeys;
+use crate::hotkeys::{Key, KeyAction, KeyInput, SwallowFilter};
 use crate::i18n::{fill, tr};
 
 /// `dwExtraInfo` of the input we inject ourselves (typed text, the Start
@@ -61,11 +65,14 @@ const WM_APP_MASK: u32 = WM_APP + 2;
 
 /// Starts the hook thread. Returns a message for the user if the hook
 /// can't be installed.
-pub fn spawn_key_source(keys: mpsc::UnboundedSender<KeyInput>) -> Option<String> {
+pub fn spawn_key_source(
+    keys: mpsc::UnboundedSender<KeyInput>,
+    hotkeys: watch::Receiver<Hotkeys>,
+) -> Option<String> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let spawned = std::thread::Builder::new()
         .name("keyboard-hook".into())
-        .spawn(move || run(keys, ready_tx));
+        .spawn(move || run(keys, hotkeys, ready_tx));
     if let Err(e) = spawned {
         return Some(fill(tr().hotkeys_start_failed_with, &[&e]));
     }
@@ -84,19 +91,26 @@ struct HookState {
     down: HashMap<Key, u32>,
     /// The mask key was already injected during this press of Win.
     masked: bool,
+    /// Decides which events to keep from the focused app.
+    filter: SwallowFilter,
 }
 
 thread_local! {
     static STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
 }
 
-fn run(keys: mpsc::UnboundedSender<KeyInput>, ready: std::sync::mpsc::Sender<Result<(), String>>) {
+fn run(
+    keys: mpsc::UnboundedSender<KeyInput>,
+    hotkeys: watch::Receiver<Hotkeys>,
+    ready: std::sync::mpsc::Sender<Result<(), String>>,
+) {
     STATE.with(|s| {
         *s.borrow_mut() = Some(HookState {
             keys,
             thread_id: unsafe { GetCurrentThreadId() },
             down: HashMap::new(),
             masked: false,
+            filter: SwallowFilter::new(hotkeys),
         })
     });
     let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) } {
@@ -130,18 +144,22 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        handle(info);
+        if handle(info) {
+            // Swallowed: neither later hooks nor the focused app see it.
+            return LRESULT(1);
+        }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-fn handle(info: &KBDLLHOOKSTRUCT) {
+/// Reports the event to the matcher; returns `true` if it must be swallowed.
+fn handle(info: &KBDLLHOOKSTRUCT) -> bool {
     if info.dwExtraInfo == INJECTED_MARKER || info.vkCode == VK_PACKET {
-        return; // our own typing
+        return false; // our own typing
     }
     // With AltGr, some layouts send a fake left Ctrl (scan code 0x21D) first.
     if info.vkCode == VK_LCONTROL && info.scanCode & 0x200 != 0 {
-        return;
+        return false;
     }
     let released = info.flags.0 & LLKHF_UP.0 != 0;
     let extended = info.flags.0 & LLKHF_EXTENDED.0 != 0;
@@ -149,9 +167,9 @@ fn handle(info: &KBDLLHOOKSTRUCT) {
 
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else {
-            return;
+            return false;
         };
-        let Some(st) = s.as_mut() else { return };
+        let Some(st) = s.as_mut() else { return false };
         let mut out: Vec<KeyInput> = Vec::with_capacity(2);
 
         // Key-ups can get lost, e.g. on the secure desktop (Win+L, UAC,
@@ -174,11 +192,22 @@ fn handle(info: &KBDLLHOOKSTRUCT) {
             KeyAction::Press
         };
         out.push((key, action));
+        let mut swallow = false;
+        for &(k, a) in &out {
+            swallow = st.filter.feed(k, a);
+        }
 
         let win_down =
             st.down.contains_key(&Key::LeftMeta) || st.down.contains_key(&Key::RightMeta);
         if !win_down {
             st.masked = false;
+        } else if swallow && !st.masked {
+            // Windows won't see this key, so Win would look like it was
+            // pressed alone and open Start on release.
+            st.masked = true;
+            unsafe {
+                let _ = PostThreadMessageW(st.thread_id, WM_APP_MASK, WPARAM(0), LPARAM(0));
+            }
         } else if action == KeyAction::Press && !st.masked {
             let other_mod = st.down.keys().any(|k| {
                 matches!(
@@ -208,7 +237,8 @@ fn handle(info: &KBDLLHOOKSTRUCT) {
                 break;
             }
         }
-    });
+        swallow
+    })
 }
 
 fn inject_mask_key() {

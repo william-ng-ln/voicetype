@@ -112,7 +112,7 @@ async fn run_daemon() -> Result<()> {
     let (hotkeys_tx, hotkeys_rx) = watch::channel(cfg.hotkeys.clone());
     let (keys_tx, keys_rx) = mpsc::unbounded_channel();
     let (hk_tx, mut hk_rx) = mpsc::unbounded_channel();
-    if let Some(warning) = platform.spawn_key_source(keys_tx) {
+    if let Some(warning) = platform.spawn_key_source(keys_tx, hotkeys_tx.subscribe()) {
         tracing::warn!("{warning}");
         notifier
             .notify(tr().hotkeys_unavailable, &warning, 0, 15000)
